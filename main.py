@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import math
+import re
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -46,6 +47,13 @@ from forecasting_tools import (
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+_BINARY_FINAL_ANSWER = re.compile(
+    r"(?:(?:\*\*)?(?:The final answer is|Final answer):(?:\*\*)?\s*)?"
+    r"(?:\*\*)?Probability(?:\*\*)?\s*:\s*(?:\*\*\s*)?"
+    r"([0-9]+(?:\.[0-9]+)?)\s*%(?:\*\*)?\.?",
+    re.IGNORECASE,
+)
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -274,9 +282,20 @@ class FallTemplateBot2026(ForecastBot):
     ) -> ReasonedPrediction[float]:
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
+        final_line = reasoning.strip().rsplit("\n", 1)[-1].strip()
+        final_answer = _BINARY_FINAL_ANSWER.fullmatch(final_line)
+        if final_answer is None:
+            raise ValueError("Binary forecast must end with one explicit 'Probability: ZZ%'.")
+        percent = float(final_answer[1])
+        if not 0 <= percent <= 100:
+            raise ValueError("Binary forecast probability must be between 0% and 100%.")
+        # Compare using the SDK's normalized value before applying submission bounds.
+        declared = BinaryPrediction(prediction_in_decimal=percent / 100).prediction_in_decimal
+
         parsing_instructions = clean_indents(
             f"""
             The text given to you is trying to give a probability forecast for a binary question.
+            Extract the single explicit percentage stated on its final line as a decimal.
             {self._create_resolved_question_parsing_message()}
             """
         )
@@ -287,8 +306,10 @@ class FallTemplateBot2026(ForecastBot):
             num_validation_samples=self._structure_output_validation_samples,
             additional_instructions=parsing_instructions,
         )
+        if not math.isclose(binary_prediction.prediction_in_decimal, declared):
+            raise ValueError("Parsed binary probability does not match the final answer.")
         minimum, maximum = (0.02, 0.98) if xw.enabled() else (0.01, 0.99)
-        decimal_pred = max(minimum, min(maximum, binary_prediction.prediction_in_decimal))
+        decimal_pred = max(minimum, min(maximum, declared))
 
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {decimal_pred}."
