@@ -97,6 +97,8 @@ def print_run_summary_banner(
     forecast_reports: Sequence[Any],
     will_publish: bool,
     tournament_url: str | None = None,
+    *,
+    show_error_details: bool = True,
 ) -> None:
     """
     End-of-run summary printed via print() (not logger) so it survives log
@@ -141,6 +143,9 @@ def print_run_summary_banner(
     if exceptions:
         print()
         for exc in exceptions:
+            if not show_error_details:
+                print(f"  ❌ {type(exc).__name__}")
+                continue
             msg = str(exc)
             if len(msg) > 200:
                 msg = msg[:200] + "..."
