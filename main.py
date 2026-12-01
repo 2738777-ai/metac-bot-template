@@ -56,6 +56,19 @@ _BINARY_FINAL_ANSWER = re.compile(
 )
 
 
+def _binary_final_line(reasoning: str) -> str:
+    lines = reasoning.rstrip().splitlines()
+    if lines and re.fullmatch(r"`{3,}|~{3,}", lines[-1].strip()):
+        lines.pop()
+    last_line = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    last_line = re.sub(r"^(?:[-*+>]|#{1,6}|[0-9]+[.)])\s+", "", last_line)
+    for opening, closing in ('""', "''", "``", "“”", "‘’", "「」", "『』"):
+        if len(last_line) >= 2 and last_line[0] == opening and last_line[-1] == closing:
+            last_line = last_line[1:-1].strip()
+            break
+    return last_line.replace("：", ":")
+
+
 class FallTemplateBot2026(ForecastBot):
     """
     This is the template bot for the Fall 2026 FutureEval Bot Tournament.
@@ -282,7 +295,7 @@ class FallTemplateBot2026(ForecastBot):
     ) -> ReasonedPrediction[float]:
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
-        final_line = reasoning.strip().rsplit("\n", 1)[-1].strip()
+        final_line = _binary_final_line(reasoning)
         final_answer = _BINARY_FINAL_ANSWER.fullmatch(final_line)
         if final_answer is None:
             raise ValueError("Binary forecast must end with one explicit 'Probability: ZZ%'.")
@@ -295,19 +308,30 @@ class FallTemplateBot2026(ForecastBot):
         parsing_instructions = clean_indents(
             f"""
             The text given to you is trying to give a probability forecast for a binary question.
-            Extract the single explicit percentage stated on its final line as a decimal.
+            Extract the single explicit percentage on its final answer line as a decimal.
+            Ignore surrounding Markdown and quotation marks.
             {self._create_resolved_question_parsing_message()}
             """
         )
-        binary_prediction: BinaryPrediction = await structure_output(
-            reasoning,
-            BinaryPrediction,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-            additional_instructions=parsing_instructions,
-        )
-        if not math.isclose(binary_prediction.prediction_in_decimal, declared):
-            raise ValueError("Parsed binary probability does not match the final answer.")
+        parser = self.get_llm("parser", "llm")
+        # Check each sample against the original answer. The SDK's multi-sample
+        # comparison uses exact equality and would reject harmless rounding first.
+        for _ in range(self._structure_output_validation_samples):
+            binary_prediction = await structure_output(
+                reasoning,
+                BinaryPrediction,
+                model=parser,
+                num_validation_samples=1,
+                additional_instructions=parsing_instructions,
+            )
+            # 0.1 percentage point, allowing floating-point noise at the boundary.
+            if not math.isclose(
+                binary_prediction.prediction_in_decimal,
+                declared,
+                rel_tol=0.0,
+                abs_tol=0.001 + math.ulp(1.0),
+            ):
+                raise ValueError("Parsed binary probability does not match the final answer.")
         minimum, maximum = (0.02, 0.98) if xw.enabled() else (0.01, 0.99)
         decimal_pred = max(minimum, min(maximum, declared))
 
