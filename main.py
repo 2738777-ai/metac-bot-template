@@ -795,8 +795,18 @@ if __name__ == "__main__":
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
+    parser.add_argument(
+        "--test-post-id",
+        type=int,
+        help="Forecast a single open post in the bot testing area",
+    )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
+    if run_mode == "test_questions":
+        if args.test_post_id is None or args.test_post_id < 1:
+            parser.error("test_questions mode requires a positive --test-post-id.")
+    elif args.test_post_id is not None:
+        parser.error("--test-post-id is only supported in test_questions mode.")
 
     check_environment(strict=True)
     publish_to_metaculus = True
@@ -867,16 +877,29 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
+        matches = [
+            question
+            for question in client.get_all_open_questions_from_tournament("bot-testing-area")
+            if question.id_of_post == args.test_post_id
+        ]
+        if len(matches) != 1:
+            parser.error(
+                "--test-post-id must match exactly one open question in the bot testing area."
             )
-        )
+        print(f"Matched one open testing-area question for post {args.test_post_id}.")
+        forecast_reports = [
+            asyncio.run(
+                template_bot.forecast_question(matches[0], return_exceptions=True)
+            )
+        ]
 
-    template_bot.log_report_summary(forecast_reports)
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
         tournament_url=TOURNAMENT_URLS.get(run_mode),
         show_error_details=not private_rules_active,
     )
+    if not private_rules_active:
+        template_bot.log_report_summary(forecast_reports)
+    elif any(isinstance(report, BaseException) for report in forecast_reports):
+        raise SystemExit(1)
