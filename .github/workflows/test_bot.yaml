@@ -1,440 +1,191 @@
-name: Xiaowang blind single-model A/B
-
+name: Test Bot
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
+  actions: read
 concurrency:
-  group: xiaowang-blind-single-ab-20261203
-
+  group: xiaowang-focus-retest
+  cancel-in-progress: false
 jobs:
-  experiment:
+  focus_retest:
     if: github.ref == 'refs/heads/xiaowang/blind-single-ab-20261203' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 27
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
         with:
           ref: 9827ef8a41f17644b12eb50f10e89a948f31e32c
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - uses: astral-sh/setup-uv@v10.3.0
         with:
-          version: "0.13.1"
-      - name: Install frozen experiment
-        shell: bash
+          version: '0.13.1'
+      - name: Retrieve the sealed 44-question cohort
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p experiments/blind_ab
-          cat > experiments/blind_ab/ab_blind.py <<'BLIND_PY'
-          """One fixed model per arm and historical inputs without market odds."""
-          from argparse import ArgumentParser
-          from concurrent.futures import ThreadPoolExecutor
-          from hashlib import sha256
-          import json
-          import math
-          import os
-          from pathlib import Path
-          import random
-          import re
-          import sys
-          from urllib.error import HTTPError, URLError
-          from urllib.request import Request, urlopen
-
-          BASE = "https://raw.githubusercontent.com/forecastingresearch/forecastbench-datasets/main/datasets"
-          QUESTION = ("question_sets/2026-09-27-llm.json", "aa51aea53b5a259140d4e64a547869d595c52248368fbe7708b0cdfd26ce8e5c")
-          ANSWER = ("resolution_sets/2026-09-27_resolution_set.json", "789034a52254e8e5d451eb26bf4ded47135fad41e08d517302c20b654b9fa0f0")
-          AS_OF = "2026-09-27"
-          CUTOFF = "2025-12-02"
-          MODEL = "openai/gpt-4o-2024-11-20"
-          CAP = 2.0
-          MAX_TOKENS = 800
-          TEMP = 0.3
-          FORMAT = ("Forecast as of the date specified, using the supplied material and knowledge relevant at that date. "
-                    "Give a concise rationale. Write the last line as Probability: ZZ%, using your actual estimate.")
-          MARKET_ODDS = re.compile(r"\b(probabilit\w*|odds|community prediction|market price|trades? at|trading at)\b", re.I)
-          URL = re.compile(r"https?://[^\s)\]<>]+")
-
-
-          def digest(data):
-              return sha256(data).hexdigest()
-
-
-          def snapshot(spec):
-              with urlopen(f"{BASE}/{spec[0]}", timeout=35) as response:
-                  data = response.read(4_000_000)
-              if digest(data) != spec[1]:
-                  raise ValueError("Frozen public snapshot SHA mismatch: " + spec[0])
-              return json.loads(data)
-
-
-          def clean(text):
-              return URL.sub("[link omitted]", text) if text and text.strip() != "N/A" else ""
-
-
-          def cohort_from(data, keys):
-              if len(keys) != 44 or len(set(map(tuple, keys))) != 44 or data["forecast_due_date"] != AS_OF:
-                  raise ValueError("Incorrect frozen cohort")
-              indexed = {(r["source"], r["id"]): r for r in data["questions"]}
-              rows = []
-              for source, qid in keys:
-                  q = indexed[source, qid]
-                  if not CUTOFF < q["market_info_open_datetime"][:10] <= q["freeze_datetime"][:10] <= AS_OF < q["market_info_close_datetime"][:10]:
-                      raise ValueError(f"Ineligible question: {source}:{qid}")
-                  shared = dict(question_text=clean(q["question"]), background_info=clean(q["background"]),
-                                resolution_criteria=clean(q["market_info_resolution_criteria"] or q["resolution_criteria"]))
-                  if any(MARKET_ODDS.search(value) for value in shared.values()):
-                      raise ValueError(f"Market-odds language in question: {source}:{qid}")
-                  rows.append(dict(id=f"{source}:{qid}", as_of=AS_OF, context="", **shared))
-              return dict(questions=rows, model_cutoff=CUTOFF, premise_guard=False,
-                          question_snapshot_sha256=QUESTION[1], resolution_snapshot_sha256=ANSWER[1])
-
-
-          def plan(cohort, rules, template):
-              pairs = []
-              for row in template(cohort["questions"], "A", False, False):
-                  prefix, marker, suffix = row["prompt"].rpartition("The last thing you write")
-                  if not marker:
-                      raise ValueError("Production forecast format changed")
-                  pairs.append((row["id"], {"A": row["prompt"], "B": prefix + rules + "\n\n" + marker + suffix}))
-              return pairs
-
-
-          def ceiling(prompt):
-              # One token per UTF-8 byte is a conservative input bound for this model.
-              return ((len(prompt.encode()) + len(FORMAT.encode()) + 256) * 2.5 + MAX_TOKENS * 10) / 1e6
-
-
-          def forecast(key, prompt, parse):
-              body = dict(model=MODEL, messages=[dict(role="system", content=FORMAT), dict(role="user", content=prompt)],
-                          max_tokens=MAX_TOKENS, temperature=TEMP, usage={"include": True},
-                          provider={"require_parameters": True, "allow_fallbacks": False,
-                                    "max_price": {"prompt": 2.5, "completion": 10, "request": 0}})
-              req = Request("https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
-                            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-              try:
-                  with urlopen(req, timeout=40) as response:
-                      data = json.load(response)
-              except HTTPError as exc:
-                  return dict(p=None, cost=None, error=f"HTTP_{exc.code}")
-              except (URLError, TimeoutError, ValueError):
-                  return dict(p=None, cost=None, error="transport_or_json")
-              returned = data.get("model")
-              choice = (data.get("choices") or [{}])[0]
-              content = choice.get("message", {}).get("content") or ""
-              usage = data.get("usage") or {}
-              value = parse(content) if returned == MODEL else None
-              return dict(p=value, cost=usage.get("cost"), request_id=data.get("id"), model_returned=returned,
-                          provider=data.get("provider"), finish_reason=choice.get("finish_reason"),
-                          output_tokens=usage.get("completion_tokens"), input_tokens=usage.get("prompt_tokens"),
-                          response_sha256=digest(content.encode()),
-                          error=None if value is not None else ("model_id" if returned != MODEL else "format"))
-
-
-          def dump(value):
-              return json.dumps(value, sort_keys=True, ensure_ascii=False) + "\n"
-
-
-          def save(path, value):
-              path.write_text(dump(value), encoding="utf-8")
-
-
-          def rows_to(path, rows):
-              path.write_text("".join(map(dump, rows)), encoding="utf-8")
-
-
-          def score(out, cohort, records, evaluator):
-              data = snapshot(ANSWER)
-              if data["forecast_due_date"] != AS_OF:
-                  raise ValueError("Wrong resolution snapshot")
-              answers = {}
-              for row in data["resolutions"]:
-                  key = f'{row["source"]}:{row["id"]}'
-                  if row.get("resolved") is True and row.get("direction") is None and row["resolved_to"] in (0, 1):
-                      when = row["resolution_date"]
-                      if key not in answers or when < answers[key]["outcome_known_date"]:
-                          answers[key] = dict(id=key, outcome=int(row["resolved_to"]), outcome_known_date=when)
-              keys = [q["id"] for q in cohort["questions"]]
-              path = out / "answers.jsonl"
-              rows_to(path, [answers[key] for key in keys])
-              summary = evaluator(out, path)
-              summary["比較"] = "同一 GPT-4o 預測階段，眼鏡關／開"
-              summary["有效配對"] = sum(all(records.get((arm, key), {}).get("p") is not None
-                                            for arm in ("A", "B")) for key in keys)
-              if summary["有效配對"] < 40:
-                  summary["判定"] = "有效配對少於 40，結果僅供診斷"
-              summary["時間限制"] = "結果日期使用 ForecastBench 封存，未逐題核對首次公開日"
-              save(out / "score.json", summary)
-              print(dump(summary), flush=True)
-
-
-          def run(out, dry):
-              sys.path.insert(0, str(Path.cwd() / "experiments/precheck_ab"))
-              from ab_eval import SEALED_FILES, 組提示, 最後一行機率, 對帳
-
-              key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-              rules = "Dry-run sentinel lens." if dry else os.environ.get("XIAOWANG_FORECAST_RULES", "").strip()
-              if not (rules and (key or dry)):
-                  raise ValueError("Missing key or lens; zero requests")
-              ids = json.loads(Path(__file__).with_name("cohort_ids.json").read_bytes())
-              cohort = cohort_from(snapshot(QUESTION), ids)
-              pairs = plan(cohort, rules, 組提示)
-              sizes = [ceiling(prompt) for _, prompts in pairs for prompt in prompts.values()]
-              budget = sum(sizes)
-              if len(pairs) != 44 or budget > CAP:
-                  raise ValueError("Unexpected pair count or over 2 USD reserved; zero requests")
-              print(f"{len(pairs)} pairs, {len(sizes)} calls, reserved USD {budget:.6f}", flush=True)
-              if dry:
-                  return
-              out.mkdir(parents=True)
-              save(out / "cohort.json", cohort)
-              for arm in ("A", "B"):
-                  rows_to(out / f"prompts_{arm}.jsonl", [
-                      dict(id=qid, prompt_sha256=digest((FORMAT + "\n" + prompts[arm]).encode()))
-                      for qid, prompts in pairs
-                  ])
-              rng = random.Random(603)
-              order = pairs.copy()
-              rng.shuffle(order)
-              records, spent, stop = {}, 0.0, None
-              with ThreadPoolExecutor(max_workers=2) as pool, (out / "requests.jsonl").open("x", encoding="utf-8") as log:
-                  for index, (qid, prompts) in enumerate(order, 1):
-                      arms = ["A", "B"]
-                      rng.shuffle(arms)
-                      pending = {arm: pool.submit(forecast, key, prompts[arm], 最後一行機率) for arm in arms}
-                      for arm in arms:
-                          receipt = pending[arm].result()
-                          records[arm, qid] = receipt
-                          log.write(dump(dict(id=qid, arm=arm, **receipt)))
-                          log.flush()
-                          cost = receipt["cost"]
-                          if type(cost) not in (float, int) or not math.isfinite(cost) or cost < 0:
-                              stop = receipt["error"] or "missing_cost"
-                          else:
-                              spent += cost
-                              if cost > ceiling(prompts[arm]) or spent > CAP:
-                                  stop = "price_mismatch"
-                          if receipt["error"] == "model_id":
-                              stop = "model_id"
-                      if index == 1 and any(records[arm, qid]["p"] is None for arm in arms):
-                          stop = stop or "pilot_format"
-                      if index % 5 == 0 or stop:
-                          print(f"Done {index}/{len(order)} pairs, USD {spent:.6f}, stop={stop}", flush=True)
-                      if stop:
-                          break
-              for arm in ("A", "B"):
-                  rows_to(out / f"preds_{arm}.jsonl", [
-                      dict(id=qid, p=records.get((arm, qid), {}).get("p")) for qid, _ in pairs
-                  ])
-              config = dict(model=MODEL, temperature=TEMP, max_output_tokens=MAX_TOKENS,
-                            usd_cap=CAP, usd_reserved=budget, usd_reported=spent, stop=stop,
-                            completed_requests=len(records), planned_requests=len(sizes), market_inputs=False,
-                            research_stage=False)
-              save(out / "config.json", config)
-              save(out / "seal.json", dict(files={name: digest((out / name).read_bytes()) for name in SEALED_FILES}))
-              print(dump(config), flush=True)
-              if stop:
-                  raise SystemExit(2)
-              score(out, cohort, records, 對帳)
-
-
-          if __name__ == "__main__":
-              parser = ArgumentParser(description=__doc__)
-              parser.add_argument("--out", type=Path, required=True)
-              parser.add_argument("--dry-run", action="store_true")
-              args = parser.parse_args()
-              run(args.out, args.dry_run)
-          BLIND_PY
-          cat > experiments/blind_ab/cohort_ids.json <<'BLIND_IDS'
-          [
-            [
-              "manifold",
-              "0N8CI06Shc"
-            ],
-            [
-              "manifold",
-              "AUzQClL5qt"
-            ],
-            [
-              "manifold",
-              "RNNyu8l9Q2"
-            ],
-            [
-              "manifold",
-              "OuQIQtgL0g"
-            ],
-            [
-              "manifold",
-              "n9CLPpszd6"
-            ],
-            [
-              "metaculus",
-              "45462"
-            ],
-            [
-              "metaculus",
-              "42741"
-            ],
-            [
-              "metaculus",
-              "42151"
-            ],
-            [
-              "metaculus",
-              "41481"
-            ],
-            [
-              "metaculus",
-              "42559"
-            ],
-            [
-              "metaculus",
-              "43304"
-            ],
-            [
-              "metaculus",
-              "43941"
-            ],
-            [
-              "metaculus",
-              "41490"
-            ],
-            [
-              "metaculus",
-              "43452"
-            ],
-            [
-              "kalshi",
-              "KXHOUSERACE-MD01-26-R"
-            ],
-            [
-              "kalshi",
-              "KXNCAAFWINS-26ARK-5"
-            ],
-            [
-              "kalshi",
-              "KXNEXTTEAMNFL-26MCROSBY-IND"
-            ],
-            [
-              "kalshi",
-              "KXAAAGASED-26NOV03-4.00"
-            ],
-            [
-              "kalshi",
-              "KXFLPROPERTYTAX-26NOV03"
-            ],
-            [
-              "kalshi",
-              "KXCEARAGOV-26OCT04-EFRE"
-            ],
-            [
-              "kalshi",
-              "KXNASCARCUPSERIES-NCS26-JBER"
-            ],
-            [
-              "kalshi",
-              "KXCAWEALTHTAX-26"
-            ],
-            [
-              "kalshi",
-              "KXNEXTTEAMNBA-26TMURPHY25-DET"
-            ],
-            [
-              "kalshi",
-              "KXBTCMINMON-BTC-26SEP30-6000000"
-            ],
-            [
-              "kalshi",
-              "KXCPIYOY-26SEP-T3.6"
-            ],
-            [
-              "kalshi",
-              "KXNEXTTEAMNBA-26DSABONIS11-CHA"
-            ],
-            [
-              "kalshi",
-              "KXBERNIEENDORSE-26NOV03-CBOO"
-            ],
-            [
-              "kalshi",
-              "KXBRASILEIRO-26-FLA"
-            ],
-            [
-              "kalshi",
-              "KXBRPRES1R-26OCT04-LSIL"
-            ],
-            [
-              "kalshi",
-              "KXRT-PRI-87"
-            ],
-            [
-              "kalshi",
-              "KXLEADERMLBDOUBLES-26-BREY"
-            ],
-            [
-              "kalshi",
-              "KXF1-26-KA"
-            ],
-            [
-              "kalshi",
-              "KXRT-SENS-75"
-            ],
-            [
-              "polymarket",
-              "0x44c5931b48c0985eddbf51b6a766a7622a66045436cc9d66eda6149881f6de96"
-            ],
-            [
-              "polymarket",
-              "0x010f3f24ab463669b4d3dee775864db64b2441f8fa7a34725765ff0d7c667ec8"
-            ],
-            [
-              "polymarket",
-              "0x76f5892d4357a7e75c893c98b6739185f1f1d209b699bc67c25fc0c33ee49578"
-            ],
-            [
-              "polymarket",
-              "0x58c94dd67c4848dd7313ef0c349d04ccb98b7ac69cab85bcdee99ccef4bd668f"
-            ],
-            [
-              "polymarket",
-              "0x346543618b5077cedcabb9da57cf643922dbc752a7f332fc26e0256a38bb74c7"
-            ],
-            [
-              "polymarket",
-              "0x65a44e63c8bfc6e95ec4c86b81119ced0266f52e9db71c068babb6f374cba05d"
-            ],
-            [
-              "polymarket",
-              "0x44dbb8bf87924f72315532b9faffc1857fa3a9a0383fd3c01aa2f38d2eac37a2"
-            ],
-            [
-              "polymarket",
-              "0x183c66ad40044a23ac069e3ac5c01681de5e6cb7a04f421c829407e25109f1e2"
-            ],
-            [
-              "polymarket",
-              "0x98c266979031b3ee6c87ea5b8b671be0e242e13f9be4c123ff2c21ef46ff62c3"
-            ],
-            [
-              "polymarket",
-              "0xb19b5b1042c0af0204a1da85b8b2e0df4859d7534e26ca0e4e10e6e5cc8bfb37"
-            ],
-            [
-              "polymarket",
-              "0x61034413681fd41ffa301df1d1b9d530b0011ec756f526f9de7d21799b27c825"
-            ]
-          ]
-          BLIND_IDS
-      - name: Check cohort and cost without secrets
-        run: uv run --locked python experiments/blind_ab/ab_blind.py --dry-run --out blind-receipt
-      - name: Run paired forecasts
+          curl -fLsS --retry 2 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/2738777-ai/metac-bot-template/actions/artifacts/15637333176/zip -o blind44.zip
+          echo '5205731f285c12a2751ccf2912017546e3bcee90327c36c29b017d7e142ceb93  blind44.zip' | sha256sum -c
+      - name: Run the matched focus comparison
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
-        run: uv run --locked python experiments/blind_ab/ab_blind.py --out blind-receipt
-      - uses: actions/upload-artifact@v7
+          XIAOWANG_V04_RETEST_RULES: ${{ secrets.XIAOWANG_V04_RETEST_RULES }}
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: |
+          uv run --locked python - <<'PY'
+          import hashlib, json, os, random, re, sys, time
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+          from zipfile import ZipFile
+
+          sys.path.insert(0, 'experiments/precheck_ab')
+          from ab_eval import 組提示, 最後一行機率
+
+          MODEL = 'openai/gpt-4o-2024-11-20'
+          CAP, TOKENS, TEMP = 0.25, 800, 0.3
+          original_format = ('Forecast as of the date specified, using the supplied material and knowledge relevant at that date. '
+                             'Give a concise rationale. Write the last line as Probability: ZZ%, using your actual estimate.')
+          output_format = ('Forecast as of the date specified. Use the forecast rules internally. '
+                           'Reply only with Probability: ZZ%, replacing ZZ with your numerical estimate. No Markdown or rationale.')
+          key = os.environ.get('OPENROUTER_API_KEY', '').strip()
+          old = os.environ.get('XIAOWANG_FORECAST_RULES', '').strip()
+          new = os.environ.get('XIAOWANG_V04_RETEST_RULES', '').strip()
+          if not (key and old and new):
+              raise SystemExit('Missing test configuration, zero model requests.')
+          segments = re.split(r'^\[(共同|中焦|遠焦)\][ \t]*$', new, flags=re.M)
+          if len(segments) != 7 or segments[0].strip() or set(segments[1::2]) != {'共同','中焦','遠焦'}:
+              raise SystemExit('Unexpected candidate rule sections, zero model requests.')
+          parts = {k:v.strip() for k,v in zip(segments[1::2], segments[2::2])}
+          if not all(parts.values()):
+              raise SystemExit('Empty candidate rule section, zero model requests.')
+          candidate = parts['共同']+'\n'+parts['遠焦']
+
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          with ZipFile('blind44.zip') as orig:
+              seal = json.loads(orig.read('seal.json'))['files']
+              for name, digest in seal.items():
+                  if sha(orig.read(name)) != digest:
+                      raise SystemExit('Original seal mismatch, zero model requests.')
+              cohort_raw = orig.read('cohort.json')
+              cohort = json.loads(cohort_raw)
+              baseline = {v['id']:v['prompt_sha256'] for v in map(json.loads, orig.read('prompts_B.jsonl').splitlines())}
+          questions = cohort['questions']
+          if len(questions) != 44 or any(q['context'] for q in questions) or len(baseline)!=44:
+              raise SystemExit('Unexpected frozen cohort, zero model requests.')
+
+          plan = {}
+          for row in 組提示(questions,'A',False,False):
+              qid = row['id']
+              prefix, marker, tail = row['prompt'].rpartition('The last thing you write')
+              if not marker or sha((original_format+'\n'+prefix+old+'\n\n'+marker+tail).encode()) != baseline.get(qid):
+                  raise SystemExit('Old forecast rules or prompt hash changed, zero model requests.')
+              intro = "This question's outcome will be determined by the specific criteria below. These criteria have not yet been satisfied:"
+              prefix = prefix.replace(intro, 'Use the following resolution criteria:', 1)
+              rest, start, rationale = prefix.rpartition('Before answering you write:\n')
+              sentinel = 'the world changes slowly most of the time.'
+              if not start or sentinel not in rationale:
+                  raise SystemExit('Unexpected forecast formatting, zero model requests.')
+              prefix = (rest + 'Reason briefly if useful. The final probability line is the only required format.'
+                        + rationale.split(sentinel,1)[1])
+              plan[qid] = {'C':prefix+old+'\n\n'+marker+tail, 'D':prefix+candidate+'\n\n'+marker+tail}
+          print(f'Verified {len(plan)} original B prompt hashes. Budget USD {CAP:.2f}.',flush=True)
+
+          def bound(prompt):
+              return ((len(prompt.encode())+len(output_format.encode())+256)*2.5+TOKENS*10)/1e6
+
+          def ask(prompt):
+              body = dict(model=MODEL, messages=[dict(role='system',content=output_format),dict(role='user',content=prompt)],
+                          max_tokens=TOKENS, temperature=TEMP, usage={'include': True},
+                          provider={'only':['openai'],'require_parameters':True,'allow_fallbacks':False,
+                                    'max_price':{'prompt':2.5,'completion':10,'request':0}})
+              req = Request('https://openrouter.ai/api/v1/chat/completions',data=json.dumps(body).encode(),
+                            headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
+              try:
+                  with urlopen(req, timeout=40) as response:
+                      data = json.load(response)
+              except HTTPError as e:
+                  after = e.headers.get('Retry-After','').strip()
+                  return dict(p=None,cost=None,error=f'HTTP_{e.code}',retry_after=int(after) if after.isascii() and after.isdecimal() else None)
+              except (URLError,TimeoutError,ValueError):
+                  return dict(p=None,cost=None,error='transport_or_json')
+              choice=(data.get('choices') or [{}])[0]
+              content=choice.get('message',{}).get('content') or ''
+              usage=data.get('usage') or {}
+              exact=data.get('model')==MODEL and data.get('provider')=='OpenAI'
+              p=最後一行機率(content) if exact else None
+              return dict(p=p,cost=usage.get('cost'),provider=data.get('provider'),model_returned=data.get('model'),
+                          request_id=data.get('id'),finish_reason=choice.get('finish_reason'),
+                          input_tokens=usage.get('prompt_tokens'),output_tokens=usage.get('completion_tokens'),
+                          response_sha256=sha(content.encode()),error=None if p is not None else ('format' if exact else 'model_or_provider'))
+
+          rng=random.Random(4107)
+          order=list(plan)
+          rng.shuffle(order)
+          spent, stop, next_call, complete = 0.0, None, 0.0, 0
+          results, attempts = [], []
+          for qid in order:
+              if spent+sum(map(bound,plan[qid].values())) > CAP:
+                  stop='budget'
+                  break
+              for arm in rng.sample(['C','D'],2):
+                  prompt=plan[qid][arm]
+                  for attempt in (1,2):
+                      time.sleep(max(0.0,next_call-time.monotonic()))
+                      next_call=time.monotonic()+4.1
+                      result=ask(prompt)
+                      if result['error']!='HTTP_429' or attempt==2:
+                          break
+                      next_call=time.monotonic()+min(60,max(15,result.get('retry_after') or 0))
+                      attempts.append(dict(id=qid,arm=arm,reason='HTTP_429'))
+                  result.update(id=qid,arm=arm)
+                  results.append(result)
+                  price=result.get('cost')
+                  if type(price) not in (int,float):
+                      stop=result['error'] or 'missing_cost'
+                      break
+                  spent+=price
+                  if price>bound(prompt) or spent>CAP or result['error']=='model_or_provider':
+                      stop='price_or_provider_mismatch'
+                      break
+              if stop:
+                  break
+              complete+=1
+              if complete%5==0 or complete==44:
+                  print(f'Completed {complete}/44 matched questions. Reported USD {spent:.6f}.',flush=True)
+
+          def dump(obj):
+              return (json.dumps(obj,ensure_ascii=False,sort_keys=True)+'\n').encode()
+
+          out=Path('focus-retest-receipt')
+          out.mkdir()
+          files={'cohort.json':cohort_raw,
+                 'config.json':dump(dict(completed_pairs=complete,spent_usd=spent,limit_usd=CAP,stop=stop,
+                       original_run=46935678808, model=MODEL, temperature=TEMP, output_tokens=TOKENS,
+                       shared_output_format='one probability line',market_inputs=False,research_stage=False)),
+                 'requests.jsonl':b''.join(map(dump,results)),
+                 'transport.jsonl':b''.join(map(dump,attempts))}
+          for arm in ('C','D'):
+              files[f'prompts_{arm}.jsonl']=b''.join(dump(dict(id=qid,prompt_sha256=sha((output_format+'\n'+group[arm]).encode())))
+                                                   for qid,group in plan.items())
+              files[f'preds_{arm}.jsonl']=b''.join(dump(dict(id=r['id'],p=r['p'],error=r['error'])) for r in results if r['arm']==arm)
+          files['seal.json']=dump(dict(files={name:sha(data) for name,data in files.items()}))
+          for name,data in files.items():
+              (out/name).write_bytes(data)
+          print(f'Sealed {complete}/44 pairs. Reported USD {spent:.6f}. Stop={stop}.',flush=True)
+          if stop:
+              sys.exit(2)
+          PY
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xiaowang-blind-single-ab-receipt
-          path: blind-receipt/
-          if-no-files-found: ignore
+          name: xiaowang-focus-retest-receipt
+          path: focus-retest-receipt/
+          if-no-files-found: warn
