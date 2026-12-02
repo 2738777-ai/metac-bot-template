@@ -1,81 +1,206 @@
 name: Test Bot
-
 on:
   workflow_dispatch:
-    inputs:
-      test_post_id:
-        description: 'Single post ID; leave blank to list unanswered IDs in a competition'
-        required: false
-        type: string
-      test_question_id:
-        description: 'Optional child question ID for a grouped post'
-        required: false
-        type: string
-      area:
-        description: 'Select a preflight area to check one real tournament post without model calls'
-        type: choice
-        default: seasonal-preflight
-        options:
-          - seasonal-preflight
-          - minibench-preflight
-          - market-pulse-preflight
-          - bot-testing-area
-
-# Add concurrency group to prevent parallel runs
+permissions:
+  contents: read
 concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
-
-
-# Daily job to run the simple forecast bot
+  group: xiaowang-blind-single-ab-20261203
 jobs:
-  forecast_job:
-    runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
-    steps: # sets up the steps that will be run in order
-      # setup repository with all necessary dependencies - keep as is
-      - name: Check out repository
-        uses: actions/checkout@v4
+  blind_ab:
+    if: github.ref == 'refs/heads/xiaowang/blind-single-ab-20261203' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9827ef8a41f17644b12eb50f10e89a948f31e32c
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.0
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v10.3.0
         with:
-          version: "0.13.1"
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run bot
-        run: |
-          case "$TEST_AREA" in
-            seasonal-preflight|minibench-preflight|market-pulse-preflight)
-              args=(--mode tournament --pilot-project "${TEST_AREA%-preflight}")
-              if [[ -z "$TEST_POST_ID" ]]; then
-                args+=(--list-open)
-              else
-                args+=(--pilot-post-id="$TEST_POST_ID")
-              fi
-              if [[ -n "$TEST_QUESTION_ID" ]]; then
-                args+=(--pilot-question-id="$TEST_QUESTION_ID")
-              fi
-              uv run python main.py "${args[@]}"
-              ;;
-            bot-testing-area) uv run python main.py --mode test_questions --test-post-id="$TEST_POST_ID" ;;
-            *) exit 2 ;;
-          esac
-        # this reads the environment variables from the github repository.
-        # Store under Settings --> Secrets and variables --> Actions
+          version: '0.13.1'
+      - name: Run frozen blind forecast comparison
         env:
-          TEST_POST_ID: ${{ inputs.test_post_id }}
-          TEST_QUESTION_ID: ${{ inputs.test_question_id }}
-          TEST_AREA: ${{ inputs.area }}
-          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
-          XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
-          XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}
-          XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
-          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
-          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
-          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+          XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: |
+          uv run --locked python - <<'PY'
+          import hashlib, json, math, os, random, re, sys
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          sys.path.insert(0, 'experiments/precheck_ab')
+          from ab_eval import SEALED_FILES, 組提示, 最後一行機率, 對帳
+
+          BASE = 'https://raw.githubusercontent.com/forecastingresearch/forecastbench-datasets/main/datasets/'
+          AS_OF = '2026-09-27'
+          ELIGIBLE_AFTER = '2025-12-02'
+          MODEL = 'openai/gpt-4o-2024-11-20'
+          TOKEN_LIMIT, TEMPERATURE, CAP = 800, 0.3, 2.0
+          FORMAT = ('Forecast as of the date specified, using the supplied material and knowledge relevant at that date. '
+                    'Give a concise rationale. Write the last line as Probability: ZZ%, using your actual estimate.')
+          # Positions refer to the exact, hash-verified public questions snapshot below.
+          COHORT = [8,40,42,48,61,75,84,90,95,97,99,106,109,119,126,136,137,143,145,148,149,153,
+                    154,155,156,157,159,160,167,173,175,181,186,189,198,205,206,208,216,219,226,227,237,239]
+          key = os.getenv('OPENROUTER_API_KEY', '').strip()
+          rules = os.getenv('XIAOWANG_FORECAST_RULES', '').strip()
+          if not (key and rules):
+              raise SystemExit('Missing API key or forecast rules. Zero model requests.')
+
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def snapshot(path, expected):
+              with urlopen(BASE + path, timeout=35) as response:
+                  data = response.read(4_000_000)
+              if digest(data) != expected:
+                  raise ValueError('Frozen public snapshot SHA mismatch: ' + path)
+              return json.loads(data)
+
+          def clean(value):
+              if not value or value.strip() == 'N/A':
+                  return ''
+              return re.sub(r'https?://[^\s)\]<>]+', '[link omitted]', value)
+
+          source = snapshot('question_sets/2026-09-27-llm.json',
+                            'aa51aea53b5a259140d4e64a547869d595c52248368fbe7708b0cdfd26ce8e5c')
+          if source['forecast_due_date'] != AS_OF or len(set(COHORT)) != 44:
+              raise ValueError('Unexpected frozen cohort')
+          questions = []
+          for index in COHORT:
+              q = source['questions'][index]
+              if not ELIGIBLE_AFTER < q['market_info_open_datetime'][:10] <= q['freeze_datetime'][:10] <= AS_OF < q['market_info_close_datetime'][:10]:
+                  raise ValueError('Question outside horizon')
+              fields = dict(question_text=clean(q['question']), background_info=clean(q['background']),
+                            resolution_criteria=clean(q['market_info_resolution_criteria'] or q['resolution_criteria']))
+              if any(re.search(r'\b(probabilit\w*|odds|community prediction|market price|trades? at|trading at)\b', text, re.I) for text in fields.values()):
+                  raise ValueError('Unexpected market-odds language')
+              questions.append(dict(id=q['source'] + ':' + q['id'], as_of=AS_OF, context='', **fields))
+
+          plan = {}
+          for row in 組提示(questions, 'A', False, False):
+              prompt = row['prompt']
+              before, marker, after = prompt.rpartition('The last thing you write')
+              if not marker:
+                  raise ValueError('Pinned forecast template changed')
+              plan[row['id']] = {'A': prompt, 'B': before + rules + '\n\n' + marker + after}
+
+          def ceiling(prompt):
+              # A UTF-8 byte bound conservatively exceeds the input token count.
+              return ((len(prompt.encode()) + len(FORMAT.encode()) + 256) * 2.5 + TOKEN_LIMIT * 10) / 1e6
+
+          reserved = sum(ceiling(p) for pair in plan.values() for p in pair.values())
+          if len(plan) != 44 or reserved > CAP:
+              raise SystemExit('Unexpected pair count or reserved cost exceeds $2. Zero model requests.')
+          print(f'Preflight: {len(plan)} pairs, {len(plan)*2} calls, reserved USD {reserved:.6f}', flush=True)
+
+          def forecast(prompt):
+              body = dict(model=MODEL, messages=[dict(role='system', content=FORMAT), dict(role='user', content=prompt)],
+                          max_tokens=TOKEN_LIMIT, temperature=TEMPERATURE, usage={'include': True},
+                          provider={'require_parameters': True, 'allow_fallbacks': False,
+                                    'max_price': {'prompt': 2.5, 'completion': 10, 'request': 0}})
+              req = Request('https://openrouter.ai/api/v1/chat/completions', data=json.dumps(body).encode(),
+                            headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+              try:
+                  with urlopen(req, timeout=40) as response:
+                      data = json.load(response)
+              except HTTPError as exc:
+                  return dict(p=None, cost=None, error=f'HTTP_{exc.code}')
+              except (URLError, TimeoutError, ValueError):
+                  return dict(p=None, cost=None, error='transport_or_json')
+              model = data.get('model')
+              choice = (data.get('choices') or [{}])[0]
+              content = choice.get('message', {}).get('content') or ''
+              usage = data.get('usage') or {}
+              p = 最後一行機率(content) if model == MODEL else None
+              return dict(p=p, cost=usage.get('cost'), request_id=data.get('id'), model_returned=model,
+                          provider=data.get('provider'), finish_reason=choice.get('finish_reason'),
+                          input_tokens=usage.get('prompt_tokens'), output_tokens=usage.get('completion_tokens'),
+                          response_sha256=digest(content.encode()),
+                          error=None if p is not None else ('model_id' if model != MODEL else 'format'))
+
+          out = Path('blind-receipt')
+          out.mkdir()
+
+          def dump(value):
+              return json.dumps(value, sort_keys=True, ensure_ascii=False) + '\n'
+
+          def save(name, value):
+              (out / name).write_text(dump(value), encoding='utf-8')
+
+          def rows(name, values):
+              (out / name).write_text(''.join(map(dump, values)), encoding='utf-8')
+
+          save('cohort.json', dict(questions=questions, model_cutoff=ELIGIBLE_AFTER, premise_guard=False))
+          for arm in ('A', 'B'):
+              rows(f'prompts_{arm}.jsonl', (dict(id=qid, prompt_sha256=digest((FORMAT+'\n'+pair[arm]).encode()))
+                                          for qid, pair in plan.items()))
+          rng = random.Random(603)
+          order = list(plan)
+          rng.shuffle(order)
+          results, cost, halt = {}, 0.0, None
+          with ThreadPoolExecutor(max_workers=2) as pool, (out/'requests.jsonl').open('x', encoding='utf-8') as log:
+              for n, qid in enumerate(order, 1):
+                  arms = ['A', 'B']
+                  rng.shuffle(arms)
+                  pending = {arm: pool.submit(forecast, plan[qid][arm]) for arm in arms}
+                  for arm in arms:
+                      result = pending[arm].result()
+                      results[arm, qid] = result
+                      log.write(dump(dict(id=qid, arm=arm, **result)))
+                      log.flush()
+                      charge = result['cost']
+                      if type(charge) not in (float,int) or not math.isfinite(charge) or charge < 0:
+                          halt = result['error'] or 'missing_cost'
+                      else:
+                          cost += charge
+                          if charge > ceiling(plan[qid][arm]) or cost > CAP:
+                              halt = 'price_mismatch'
+                      if result['error'] == 'model_id':
+                          halt = 'model_id'
+                  if n == 1 and any(results[arm, qid]['p'] is None for arm in arms):
+                      halt = halt or 'pilot_format'
+                  if n % 5 == 0 or halt:
+                      print(f'Completed {n}/44 pairs, USD {cost:.6f}, stop={halt}', flush=True)
+                  if halt:
+                      break
+          for arm in ('A', 'B'):
+              rows(f'preds_{arm}.jsonl', (dict(id=qid, p=results.get((arm,qid),{}).get('p')) for qid in plan))
+          save('config.json', dict(model=MODEL, max_output_tokens=TOKEN_LIMIT, temperature=TEMPERATURE,
+                                   market_inputs=False, research_stage=False, usd_cap=CAP, usd_reserved=reserved,
+                                   usd_reported=cost, stop=halt, planned_requests=88, completed_requests=len(results)))
+          save('seal.json', dict(files={name:digest((out/name).read_bytes()) for name in SEALED_FILES}))
+          if halt:
+              raise SystemExit(2)
+
+          answer_data = snapshot('resolution_sets/2026-09-27_resolution_set.json',
+                                 '789034a52254e8e5d451eb26bf4ded47135fad41e08d517302c20b654b9fa0f0')
+          answers = {}
+          for row in answer_data['resolutions']:
+              qid = row['source'] + ':' + row['id']
+              if qid not in plan or not row['resolved'] or row['direction'] is not None or row['resolved_to'] not in (0,1):
+                  continue
+              if qid in answers or not AS_OF < row['resolution_date'] <= '2026-12-03':
+                  raise ValueError('Unexpected outcome or resolution date')
+              answers[qid] = dict(id=qid, outcome=int(row['resolved_to']), outcome_known_date=row['resolution_date'])
+          rows('answers.jsonl', (answers[qid] for qid in plan))
+          score = 對帳(out, out/'answers.jsonl')
+          score['比較'] = '同一 GPT-4o，眼鏡關／開，兩組無市場機率'
+          score['有效配對'] = sum(all(results[arm,qid]['p'] is not None for arm in ('A','B')) for qid in plan)
+          if score['有效配對'] < 40:
+              score['判定'] = '有效配對少於 40，結果僅供診斷'
+          save('score.json', score)
+          print(dump(score), flush=True)
+          print(f'Model-reported total: USD {cost:.6f}', flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xiaowang-blind-single-ab-receipt
+          path: blind-receipt/
+          if-no-files-found: ignore
