@@ -11,7 +11,7 @@ def 造(n, 太滿=1.0, seed=1, 起=0):
     for i in range(n):
         q = rng.uniform(0.05, 0.95); y = int(rng.random() < q)
         x = math.log(q / (1 - q)) * 太滿; p = 1 / (1 + math.exp(-x))
-        out.append(Entry(f"q{起+i}", p, y, f"2026-{(起+i)//28%12+1:02d}-{(起+i)%28+1:02d}T{i%24:02d}:00"))
+        d = f"2026-{(起+i)//28%12+1:02d}-{(起+i)%28+1:02d}T{i%24:02d}:00"; out.append(Entry(f"q{起+i}", p, y, d, d + "+1"))
     return out
 
 
@@ -57,10 +57,19 @@ def test_法典七_有改就要寫進留言():
 def test_法典一_讀檔只收已揭曉():
     f = Path(tempfile.mkdtemp()) / "book.jsonl"
     f.write_text("\n".join(json.dumps(r) for r in [
-        {"qid": "a", "p": 0.7, "outcome": 1, "submitted_at": "2026-12-01"},
+        {"qid": "a", "p": 0.7, "outcome": 1, "submitted_at": "2026-12-01", "resolved_at": "2026-12-05"},
+        {"qid": "d", "p": 0.7, "outcome": 1, "submitted_at": "2026-12-01"},
         {"qid": "b", "p": 0.7, "outcome": None, "submitted_at": "2026-12-01"},
         {"qid": "c", "p": 1.5, "outcome": 0, "submitted_at": "2026-12-01"}]), encoding="utf-8")
     assert [e.qid for e in load(f)] == ["a"]
+
+
+def test_法典三_ChatGPT反例_隔天才揭曉的題不准用():
+    """49 題 7/20 揭曉、第 50 題 8/2 才揭曉；在 7/25 預測時只知道 49 題 → 不准校正。"""
+    書 = [Entry(str(i), 0.9, int(i % 2 == 1), f"2026-07-01T00:{i:02d}:00", "2026-07-20" if i < 49 else "2026-08-02") for i in range(50)]
+    d = calibrate(0.95, 書, "2026-07-25")
+    assert not d.applied and d.p_out == 0.95, d
+    assert calibrate(0.95, 書, "2026-08-03").reason.startswith(("a=", "自我考試"))   # 8/3 之後 50 題都已知，才進入校正判斷
 
 
 if __name__ == "__main__":
