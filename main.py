@@ -4,6 +4,7 @@ import logging
 import math
 import re
 from datetime import datetime, timezone
+from time import monotonic, time
 from typing import Literal
 
 import dotenv
@@ -44,6 +45,8 @@ from forecasting_tools import (
     clean_indents,
     structure_output,
 )
+from forecasting_tools.ai_models.general_llm import ModelInputType
+from litellm import ModelResponse, RateLimitError
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
@@ -67,6 +70,78 @@ def _binary_final_line(reasoning: str) -> str:
             last_line = last_line[1:-1].strip()
             break
     return last_line.replace("：", ":")
+
+
+class _PacedOpenRouterReasoner(GeneralLlm):
+    """Share one request cadence across the SDK's parallel forecast samples."""
+
+    _request_interval = 4.0
+
+    def __init__(self, original: GeneralLlm):
+        options = original.litellm_kwargs.copy()
+        options.pop("model")
+        # The SDK's retry goes through the same queue as each initial attempt.
+        options["num_retries"] = 0
+        super().__init__(
+            model=original.model,
+            allowed_tries=original.allowed_tries,
+            responses_api=original.responses_api,
+            populate_citations=original.populate_citations,
+            **options,
+        )
+        self._request_loop: asyncio.AbstractEventLoop | None = None
+        self._request_lock = asyncio.Lock()
+        self._next_request_at = 0.0
+
+    async def _call_litellm(self, prompt: ModelInputType) -> ModelResponse:
+        loop = asyncio.get_running_loop()
+        if self._request_loop is not loop:
+            # Tournament mode runs its two projects in successive event loops.
+            self._request_loop = loop
+            self._request_lock = asyncio.Lock()
+        async with self._request_lock:
+            delay = self._next_request_at - monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._next_request_at = monotonic() + self._request_interval
+            try:
+                return await super()._call_litellm(prompt)
+            except RateLimitError as error:
+                self._next_request_at = max(
+                    self._next_request_at,
+                    monotonic() + self._cooldown_seconds(error),
+                )
+                raise
+
+    @classmethod
+    def _cooldown_seconds(cls, error: RateLimitError) -> float:
+        headers = error.response.headers
+        hints = {key.lower(): value for key, value in headers.items()}
+        try:
+            payload = error.response.json()
+        except ValueError:
+            payload = {}
+        if isinstance(payload, dict):
+            details = payload.get("error")
+            metadata = details.get("metadata") if isinstance(details, dict) else None
+            nested = metadata.get("headers") if isinstance(metadata, dict) else None
+            if isinstance(nested, dict):
+                for key, value in nested.items():
+                    hints.setdefault(key.lower(), value)
+
+        retry_after = hints.get("retry-after")
+        reset = hints.get("x-ratelimit-reset")
+        try:
+            if retry_after is not None:
+                seconds = float(retry_after)
+            elif reset is not None:
+                reset_time = float(reset)
+                seconds = (reset_time / 1000 if reset_time > 10**12 else reset_time) - time()
+            else:
+                return 60.0
+        except (TypeError, ValueError):
+            return 60.0
+        return max(cls._request_interval, seconds) if math.isfinite(seconds) else 60.0
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -153,6 +228,9 @@ class FallTemplateBot2026(ForecastBot):
     @classmethod
     def _llm_config_defaults(cls) -> dict[str, str | GeneralLlm | None]:
         config = super()._llm_config_defaults()
+        reasoner = config["default"]
+        if isinstance(reasoner, GeneralLlm) and reasoner.model == "openrouter/openai/gpt-4o":
+            config["default"] = _PacedOpenRouterReasoner(reasoner)
         researcher = config["researcher"]
         if researcher is not None and GeneralLlm.to_model_name(researcher) == "openrouter/openai/gpt-4o-search-preview":
             # The locked SDK defaults to a retired OpenRouter model. Use the
