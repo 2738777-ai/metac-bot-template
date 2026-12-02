@@ -6,19 +6,12 @@
 """
 import os
 import re
+from urllib.parse import urlsplit
 
-# ── 動態焦距法典（Grok 投影約束眼鏡 v0.4.1 的「動態焦距」，改成程式看證據來選） ──
-# 一、焦距的下限由程式從研究段落算，不由模型決定：不重複的網址 ≥ MID_MIN_SOURCES → 中焦，否則遠焦。
-# 二、預測規矩密鑰若含 [共同] [中焦] [遠焦] 三段標記 → 共同段＋選中那段；沒有標記 → 整段照舊（向下相容）。
-# 三、研究段落＝「Your research assistant says:」到「Today is」之間；找不到就當沒有來源（遠焦）。
-# 四、每題只印一行「焦距＋來源數」，規矩內容不印。
-# 五、近焦由模型在共同段裡自己選：只有在找得到可查的定案紀錄時。
-# 六、開關關閉時，提示跟原版一字不差。
+# 只在是非題的研究文字裡數不同網址主機。主機數是焦距線索。
 MID_MIN_SOURCES = 3
 FOCUS_TAGS = ("[共同]", "[中焦]", "[遠焦]")
-RESEARCH_START = "Your research assistant says:"
-RESEARCH_END = "Today is"
-URL = re.compile(r"https?://[^\s)\]>\"'，。、]+")
+URL = re.compile(r"""https?://[^\s)\]>"'，。、；！？]+""", re.IGNORECASE)
 
 FINAL_MARKER = "The last thing you write"
 RESEARCH_SECRET = "XIAOWANG_RESEARCH_RULES"
@@ -34,12 +27,19 @@ def _requested() -> bool:
 
 
 def enabled() -> bool:
-    return _requested() and all(_rules(name) for name in (RESEARCH_SECRET, FORECAST_SECRET))
+    if not _requested() or not _rules(RESEARCH_SECRET):
+        return False
+    text = _rules(FORECAST_SECRET)
+    return bool(text) and (not has_focus_tags(text) or split_focus_rules(text) is not None)
 
 
 def warn_if_rules_missing() -> None:
     if _requested() and not enabled():
-        print("[小王眼鏡] 需要兩段規矩才能開啟，本輪使用原版模式。")
+        print("[小王眼鏡] 規矩缺少或焦距段落不完整，本輪使用原版模式。")
+
+
+def dynamic_focus_enabled() -> bool:
+    return enabled() and has_focus_tags(_rules(FORECAST_SECRET))
 
 
 def add_research(prompt: str) -> str:
@@ -49,50 +49,61 @@ def add_research(prompt: str) -> str:
     return prompt.rstrip() + "\n\n" + block + "\n"
 
 
-def research_sources(prompt: str) -> int:
-    """法典三：研究段落裡不重複的網址數。"""
-    a = prompt.find(RESEARCH_START)
-    if a == -1:
-        return 0
-    b = prompt.find(RESEARCH_END, a)
-    seg = prompt[a:b if b != -1 else len(prompt)]
-    return len({u.rstrip(".,;") for u in URL.findall(seg)})
+def research_sources(research: str) -> int:
+    """Count distinct hosts in the research input, without opening any links."""
+    hosts = set()
+    for url in URL.findall(research):
+        try:
+            host = urlsplit(url.rstrip(".,;")).hostname
+        except ValueError:
+            continue
+        if host and "." in host:
+            hosts.add(host.rstrip(".").removeprefix("www."))
+    return len(hosts)
 
 
-def focus_for(prompt: str) -> str:
-    """法典一。"""
-    return "中焦" if research_sources(prompt) >= MID_MIN_SOURCES else "遠焦"
+def has_focus_tags(text: str) -> bool:
+    return any(line.strip() in FOCUS_TAGS for line in text.splitlines())
 
 
-def split_focus_rules(text: str) -> dict | None:
-    """法典二：三段標記都在才拆；少一段就回 None（照整段用）。"""
-    if not all(tag in text for tag in FOCUS_TAGS):
-        return None
-    parts, cur = {}, None
+def split_focus_rules(text: str) -> dict[str, str] | None:
+    """Require one nonempty section per standalone tag."""
+    parts: dict[str, list[str]] = {}
+    current = None
     for line in text.splitlines():
         tag = line.strip()
         if tag in FOCUS_TAGS:
-            cur = tag.strip("[]"); parts[cur] = []
-        elif cur:
-            parts[cur].append(line)
-    return {k: "\n".join(v).strip() for k, v in parts.items()}
+            current = tag
+            if current in parts:
+                return None
+            parts[current] = []
+        elif current is not None:
+            parts[current].append(line)
+        elif tag:
+            return None
+    sections = {tag: "\n".join(lines).strip() for tag, lines in parts.items()}
+    if set(sections) != set(FOCUS_TAGS) or not all(sections.values()):
+        return None
+    return sections
 
 
-def forecast_block(prompt: str) -> str:
-    text = _rules(FORECAST_SECRET)
-    parts = split_focus_rules(text)
-    if parts is None:
-        return text
-    focus = focus_for(prompt)
-    print(f"[小王眼鏡] 焦距：{focus}（研究來源 {research_sources(prompt)} 條）")   # 法典四
-    return (parts["共同"] + "\n" + parts[focus]).strip()
-
-
-def add_forecast(prompt: str) -> str:
+def add_forecast(prompt: str, *, research: str | None = None) -> str:
     if not enabled():
         return prompt
-    block = forecast_block(prompt)
     i = prompt.rfind(FINAL_MARKER)
     if i == -1:
         return prompt
-    return prompt[:i] + block + "\n\n" + prompt[i:]
+    text = _rules(FORECAST_SECRET)
+    if has_focus_tags(text):
+        # Only the binary caller supplies research. Other forecast formats
+        # keep their template instructions when using binary focus rules.
+        if research is None:
+            return prompt
+        sections = split_focus_rules(text)
+        if sections is None:
+            return prompt
+        count = research_sources(research)
+        focus = "[中焦]" if count >= MID_MIN_SOURCES else "[遠焦]"
+        print(f"[小王眼鏡] 預設焦距：{focus[1:-1]}（研究網址主機 {count} 個）")
+        text = sections["[共同]"] + "\n" + sections[focus]
+    return prompt[:i] + text + "\n\n" + prompt[i:]
