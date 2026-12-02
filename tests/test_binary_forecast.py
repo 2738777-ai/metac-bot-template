@@ -1,9 +1,18 @@
+import asyncio
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from forecasting_tools import structure_output as sdk_structure_output
+from litellm import RateLimitError
 
-from main import BinaryPrediction, BinaryQuestion, FallTemplateBot2026
+from main import (
+    BinaryPrediction,
+    BinaryQuestion,
+    FallTemplateBot2026,
+    GeneralLlm,
+    _PacedOpenRouterReasoner,
+)
 
 
 class BinaryForecastTests(unittest.IsolatedAsyncioTestCase):
@@ -99,3 +108,59 @@ class BinaryForecastTests(unittest.IsolatedAsyncioTestCase):
         self.parser.side_effect = ValueError("Already resolved")
         with self.assertRaisesRegex(ValueError, "Already resolved"):
             await self.forecast("Probability: 95%", 0.95)
+
+
+class OpenRouterPacingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.model = _PacedOpenRouterReasoner(
+            GeneralLlm(model="openrouter/openai/gpt-4o", temperature=0.3)
+        )
+        self.now = 0.0
+        self.calls = []
+        self.enterContext(patch("main.monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch("main.time", side_effect=lambda: 1_796_134_400 + self.now))
+        self.enterContext(patch("main.asyncio.sleep", side_effect=self.advance_clock))
+
+    async def advance_clock(self, seconds):
+        self.now += seconds
+
+    async def test_parallel_samples_start_four_seconds_apart(self):
+        async def respond(prompt):
+            self.calls.append(self.now)
+            return prompt
+
+        with patch.object(GeneralLlm, "_call_litellm", side_effect=respond):
+            answers = await asyncio.gather(
+                *(self.model._call_litellm(str(sample)) for sample in range(5))
+            )
+        self.assertEqual(answers, ["0", "1", "2", "3", "4"])
+        self.assertEqual(self.calls, [0, 4, 8, 12, 16])
+        self.assertEqual(self.model.litellm_kwargs["num_retries"], 0)
+
+    async def test_429_delays_other_samples_through_observed_reset_time(self):
+        async def respond(prompt):
+            self.calls.append(self.now)
+            if prompt == "first":
+                raise RateLimitError(
+                    message="OpenRouter rate limit",
+                    model=self.model.model,
+                    llm_provider="openrouter",
+                    response=httpx.Response(
+                        429,
+                        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+                        json={"error": {"metadata": {"headers": {
+                            "X-RateLimit-Reset": "1796134430000",
+                        }}}},
+                    ),
+                )
+            return prompt
+
+        with patch.object(GeneralLlm, "_call_litellm", side_effect=respond):
+            first, second = await asyncio.gather(
+                self.model._call_litellm("first"),
+                self.model._call_litellm("second"),
+                return_exceptions=True,
+            )
+        self.assertIsInstance(first, RateLimitError)
+        self.assertEqual(second, "second")
+        self.assertEqual(self.calls, [0, 30])
