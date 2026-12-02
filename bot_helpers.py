@@ -55,10 +55,10 @@ def silence_noisy_dependencies() -> None:
     litellm_logger.propagate = False
 
 
-def check_environment(strict: bool = True) -> None:
+def check_environment(strict: bool = True, *, require_llm: bool = True) -> None:
     """
-    Verify METACULUS_TOKEN and at least one LLM key are set. On failure with
-    strict=True, exits the process with a non-zero status.
+    Verify METACULUS_TOKEN and, when needed, at least one LLM key are set.
+    With strict=True, exit with a non-zero status on failure.
     """
     problems: list[str] = []
 
@@ -72,7 +72,7 @@ def check_environment(strict: bool = True) -> None:
         _is_real_env(k)
         for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     )
-    if not has_llm_key:
+    if require_llm and not has_llm_key:
         problems.append(
             "No LLM key set. Set OPENROUTER_API_KEY, OPENAI_API_KEY or "
             "ANTHROPIC_API_KEY (free OpenRouter credits: "
