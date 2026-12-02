@@ -100,10 +100,11 @@ cp .env.template .env
 Then open `.env` in any text editor and replace each `REPLACE_ME` with your real key. At minimum you need `METACULUS_TOKEN` and one LLM key (`OPENROUTER_API_KEY` is recommended). See the comments inside `.env.template` for where to get each one.
 
 ### 5. Run the bot
-**First run — smoke-test against the [bot-testing-area tournament](https://www.metaculus.com/tournament/bot-testing-area/):**
+**First run — smoke-test one open post in the [bot-testing-area tournament](https://www.metaculus.com/tournament/bot-testing-area/):**
 ```bash
-uv run python main.py --mode test_questions
+uv run python main.py --mode test_questions --test-post-id 43327
 ```
+Replace `43327` with the post ID from the URL of the open test question you want to use.
 You'll see a one-line startup banner, forecasting progress logs, then a `🎉 Bot submitted N forecast(s)` banner with direct links to each forecast on Metaculus. To see the bot's forecast on those pages, [switch to your bot account](#seeing-your-bots-forecasts).
 
 **Forecast on live AIB tournament + MiniBench:**

@@ -2,6 +2,24 @@ name: Test Bot
 
 on:
   workflow_dispatch:
+    inputs:
+      test_post_id:
+        description: 'Single post ID; leave blank to list unanswered IDs in a competition'
+        required: false
+        type: string
+      test_question_id:
+        description: 'Optional child question ID for a grouped post'
+        required: false
+        type: string
+      area:
+        description: 'Select a preflight area to check one real tournament post without model calls'
+        type: choice
+        default: seasonal-preflight
+        options:
+          - seasonal-preflight
+          - minibench-preflight
+          - market-pulse-preflight
+          - bot-testing-area
 
 # Add concurrency group to prevent parallel runs
 concurrency:
@@ -28,10 +46,28 @@ jobs:
         run: uv sync --locked
       - name: Run bot
         run: |
-          uv run python main.py --mode test_questions
+          case "$TEST_AREA" in
+            seasonal-preflight|minibench-preflight|market-pulse-preflight)
+              args=(--mode tournament --pilot-project "${TEST_AREA%-preflight}")
+              if [[ -z "$TEST_POST_ID" ]]; then
+                args+=(--list-open)
+              else
+                args+=(--pilot-post-id="$TEST_POST_ID")
+              fi
+              if [[ -n "$TEST_QUESTION_ID" ]]; then
+                args+=(--pilot-question-id="$TEST_QUESTION_ID")
+              fi
+              uv run python main.py "${args[@]}"
+              ;;
+            bot-testing-area) uv run python main.py --mode test_questions --test-post-id="$TEST_POST_ID" ;;
+            *) exit 2 ;;
+          esac
         # this reads the environment variables from the github repository.
         # Store under Settings --> Secrets and variables --> Actions
         env:
+          TEST_POST_ID: ${{ inputs.test_post_id }}
+          TEST_QUESTION_ID: ${{ inputs.test_question_id }}
+          TEST_AREA: ${{ inputs.area }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
           XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}

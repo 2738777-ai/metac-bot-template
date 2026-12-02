@@ -2,7 +2,9 @@ import argparse
 import asyncio
 import logging
 import math
+import re
 from datetime import datetime, timezone
+from time import monotonic, time
 from typing import Literal
 
 import dotenv
@@ -43,9 +45,114 @@ from forecasting_tools import (
     clean_indents,
     structure_output,
 )
+from forecasting_tools.ai_models.general_llm import ModelInputType
+from litellm import ModelResponse, RateLimitError
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+_BINARY_FINAL_ANSWER = re.compile(
+    r"(?:(?:\*\*)?(?:The final answer is|Final answer):(?:\*\*)?\s*)?"
+    r"(?:\*\*)?Probability(?:\*\*)?\s*:\s*(?:\*\*\s*)?"
+    r"([0-9]+(?:\.[0-9]+)?)\s*%(?:\*\*)?\.?",
+    re.IGNORECASE,
+)
+
+
+def _binary_final_line(reasoning: str) -> str:
+    lines = reasoning.rstrip().splitlines()
+    if lines and re.fullmatch(r"`{3,}|~{3,}", lines[-1].strip()):
+        lines.pop()
+    last_line = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    last_line = re.sub(r"^(?:[-*+>]|#{1,6}|[0-9]+[.)])\s+", "", last_line)
+    for opening, closing in ('""', "''", "``", "“”", "‘’", "「」", "『』"):
+        if len(last_line) >= 2 and last_line[0] == opening and last_line[-1] == closing:
+            last_line = last_line[1:-1].strip()
+            break
+    return last_line.replace("：", ":")
+
+
+def _is_confirmed_unanswered(question: MetaculusQuestion) -> bool:
+    # The SDK may default already_forecasted to False when history is missing.
+    raw_question = question.api_json.get("question")
+    forecasts = raw_question.get("my_forecasts") if isinstance(raw_question, dict) else None
+    return (
+        question.already_forecasted is False
+        and isinstance(forecasts, dict)
+        and forecasts.get("history") == []
+    )
+
+
+class _PacedOpenRouterReasoner(GeneralLlm):
+    """Share one request cadence across the SDK's parallel forecast samples."""
+
+    _request_interval = 4.0
+
+    def __init__(self, original: GeneralLlm):
+        options = original.litellm_kwargs.copy()
+        options.pop("model")
+        # The SDK's retry goes through the same queue as each initial attempt.
+        options["num_retries"] = 0
+        super().__init__(
+            model=original.model,
+            allowed_tries=original.allowed_tries,
+            responses_api=original.responses_api,
+            populate_citations=original.populate_citations,
+            **options,
+        )
+        self._request_loop: asyncio.AbstractEventLoop | None = None
+        self._request_lock = asyncio.Lock()
+        self._next_request_at = 0.0
+
+    async def _call_litellm(self, prompt: ModelInputType) -> ModelResponse:
+        loop = asyncio.get_running_loop()
+        if self._request_loop is not loop:
+            # Tournament mode runs its two projects in successive event loops.
+            self._request_loop = loop
+            self._request_lock = asyncio.Lock()
+        async with self._request_lock:
+            delay = self._next_request_at - monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._next_request_at = monotonic() + self._request_interval
+            try:
+                return await super()._call_litellm(prompt)
+            except RateLimitError as error:
+                self._next_request_at = max(
+                    self._next_request_at,
+                    monotonic() + self._cooldown_seconds(error),
+                )
+                raise
+
+    @classmethod
+    def _cooldown_seconds(cls, error: RateLimitError) -> float:
+        headers = error.response.headers
+        hints = {key.lower(): value for key, value in headers.items()}
+        try:
+            payload = error.response.json()
+        except ValueError:
+            payload = {}
+        if isinstance(payload, dict):
+            details = payload.get("error")
+            metadata = details.get("metadata") if isinstance(details, dict) else None
+            nested = metadata.get("headers") if isinstance(metadata, dict) else None
+            if isinstance(nested, dict):
+                for key, value in nested.items():
+                    hints.setdefault(key.lower(), value)
+
+        retry_after = hints.get("retry-after")
+        reset = hints.get("x-ratelimit-reset")
+        try:
+            if retry_after is not None:
+                seconds = float(retry_after)
+            elif reset is not None:
+                reset_time = float(reset)
+                seconds = (reset_time / 1000 if reset_time > 10**12 else reset_time) - time()
+            else:
+                return 60.0
+        except (TypeError, ValueError):
+            return 60.0
+        return max(cls._request_interval, seconds) if math.isfinite(seconds) else 60.0
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -132,6 +239,9 @@ class FallTemplateBot2026(ForecastBot):
     @classmethod
     def _llm_config_defaults(cls) -> dict[str, str | GeneralLlm | None]:
         config = super()._llm_config_defaults()
+        reasoner = config["default"]
+        if isinstance(reasoner, GeneralLlm) and reasoner.model == "openrouter/openai/gpt-4o":
+            config["default"] = _PacedOpenRouterReasoner(reasoner)
         researcher = config["researcher"]
         if researcher is not None and GeneralLlm.to_model_name(researcher) == "openrouter/openai/gpt-4o-search-preview":
             # The locked SDK defaults to a retired OpenRouter model. Use the
@@ -274,21 +384,45 @@ class FallTemplateBot2026(ForecastBot):
     ) -> ReasonedPrediction[float]:
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
+        final_line = _binary_final_line(reasoning)
+        final_answer = _BINARY_FINAL_ANSWER.fullmatch(final_line)
+        if final_answer is None:
+            raise ValueError("Binary forecast must end with one explicit 'Probability: ZZ%'.")
+        percent = float(final_answer[1])
+        if not 0 <= percent <= 100:
+            raise ValueError("Binary forecast probability must be between 0% and 100%.")
+        # Compare using the SDK's normalized value before applying submission bounds.
+        declared = BinaryPrediction(prediction_in_decimal=percent / 100).prediction_in_decimal
+
         parsing_instructions = clean_indents(
             f"""
             The text given to you is trying to give a probability forecast for a binary question.
+            Extract the single explicit percentage on its final answer line as a decimal.
+            Ignore surrounding Markdown and quotation marks.
             {self._create_resolved_question_parsing_message()}
             """
         )
-        binary_prediction: BinaryPrediction = await structure_output(
-            reasoning,
-            BinaryPrediction,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-            additional_instructions=parsing_instructions,
-        )
+        parser = self.get_llm("parser", "llm")
+        # Check each sample against the original answer. The SDK's multi-sample
+        # comparison uses exact equality and would reject harmless rounding first.
+        for _ in range(self._structure_output_validation_samples):
+            binary_prediction = await structure_output(
+                reasoning,
+                BinaryPrediction,
+                model=parser,
+                num_validation_samples=1,
+                additional_instructions=parsing_instructions,
+            )
+            # 0.1 percentage point, allowing floating-point noise at the boundary.
+            if not math.isclose(
+                binary_prediction.prediction_in_decimal,
+                declared,
+                rel_tol=0.0,
+                abs_tol=0.001 + math.ulp(1.0),
+            ):
+                raise ValueError("Parsed binary probability does not match the final answer.")
         minimum, maximum = (0.02, 0.98) if xw.enabled() else (0.01, 0.99)
-        decimal_pred = max(minimum, min(maximum, binary_prediction.prediction_in_decimal))
+        decimal_pred = max(minimum, min(maximum, declared))
 
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {decimal_pred}."
@@ -750,10 +884,95 @@ if __name__ == "__main__":
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
+    parser.add_argument(
+        "--test-post-id",
+        type=int,
+        help="Forecast a single open post in the bot testing area",
+    )
+    parser.add_argument(
+        "--pilot-post-id",
+        type=int,
+        help="Check one unanswered tournament post without calling models",
+    )
+    parser.add_argument(
+        "--pilot-question-id",
+        type=int,
+        help="Select one question inside a grouped tournament post",
+    )
+    parser.add_argument(
+        "--pilot-project", choices=("seasonal", "minibench", "market-pulse")
+    )
+    parser.add_argument(
+        "--list-open",
+        action="store_true",
+        help="List confirmed unanswered IDs for the selected tournament",
+    )
+    parser.add_argument(
+        "--submit-pilot",
+        action="store_true",
+        help="Forecast and submit the checked tournament question",
+    )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
+    if run_mode == "test_questions":
+        if args.test_post_id is None or args.test_post_id < 1:
+            parser.error("test_questions mode requires a positive --test-post-id.")
+    elif args.test_post_id is not None:
+        parser.error("--test-post-id is only supported in test_questions mode.")
 
-    check_environment(strict=True)
+    if args.pilot_post_id is not None and (
+        run_mode != "tournament" or args.pilot_post_id < 1
+    ):
+        parser.error("--pilot-post-id requires tournament mode and a positive post ID.")
+    if args.submit_pilot and args.pilot_post_id is None:
+        parser.error("--submit-pilot requires --pilot-post-id.")
+    if args.pilot_question_id is not None and (
+        args.pilot_post_id is None or args.pilot_question_id < 1
+    ):
+        parser.error("--pilot-question-id requires a positive ID and --pilot-post-id.")
+    if args.list_open and (
+        run_mode != "tournament" or not args.pilot_project or args.pilot_post_id is not None
+    ):
+        parser.error("--list-open requires a tournament project and no post ID.")
+    if args.pilot_project is not None and args.pilot_post_id is None and not args.list_open:
+        parser.error("--pilot-project requires --pilot-post-id or --list-open.")
+
+    preflight_only = args.list_open or (args.pilot_post_id is not None and not args.submit_pilot)
+    check_environment(strict=True, require_llm=not preflight_only)
+    client = MetaculusClient()
+    pilot_question = None
+    if args.list_open or args.pilot_post_id is not None:
+        pilot_project = {
+            "seasonal": client.CURRENT_AI_COMPETITION_ID,
+            "minibench": client.CURRENT_MINIBENCH_ID,
+            "market-pulse": "market-pulse-26q4",
+        }[args.pilot_project or "seasonal"]
+        open_questions = client.get_all_open_questions_from_tournament(pilot_project)
+        if args.list_open:
+            unanswered = [q for q in open_questions if _is_confirmed_unanswered(q)]
+            print(f"{len(unanswered)} confirmed unanswered in {pilot_project}.")
+            for question in unanswered:
+                print(f"post={question.id_of_post} question={question.id_of_question} type={type(question).__name__}")
+            print("No model calls or submissions.")
+            raise SystemExit(0)
+        matches = [
+            question
+            for question in open_questions
+            if question.id_of_post == args.pilot_post_id
+            and (args.pilot_question_id is None or question.id_of_question == args.pilot_question_id)
+        ]
+        if len(matches) != 1:
+            parser.error("The pilot must match exactly one open question. For a group, specify --pilot-question-id.")
+        pilot_question = matches[0]
+        if not _is_confirmed_unanswered(pilot_question):
+            parser.error("The API must confirm that the bot has no forecasts on this question.")
+        print(f"Matched one unanswered question in {pilot_project} for post {args.pilot_post_id}, question {pilot_question.id_of_question}.")
+        if preflight_only:
+            print("Preflight passed. No model calls or submissions.")
+            raise SystemExit(0)
+        if not private_rules_active:
+            parser.error("Enable Xiaowang and provide both rule secrets before submitting the pilot.")
+
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
@@ -789,12 +1008,21 @@ if __name__ == "__main__":
         "metaculus_cup": "https://www.metaculus.com/tournament/metaculus-cup-fall-2026/",
         "test_questions": "https://www.metaculus.com/tournament/bot-testing-area/",
     }
+    PROJECT_URLS = {
+        "minibench": "https://www.metaculus.com/tournament/minibench/",
+        "market-pulse": "https://www.metaculus.com/tournament/market-pulse-26q4/",
+    }
 
     # Dispatch on mode. Each branch produces a list of ForecastReport (or
     # exceptions, since return_exceptions=True) which then flows into the
     # summary printers below.
-    client = MetaculusClient()
-    if run_mode == "tournament":
+    if pilot_question is not None:
+        forecast_reports = [
+            asyncio.run(
+                template_bot.forecast_question(pilot_question, return_exceptions=True)
+            )
+        ]
+    elif run_mode == "tournament":
         seasonal_tournament_reports = asyncio.run(
             template_bot.forecast_on_tournament(
                 client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
@@ -822,16 +1050,29 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
+        matches = [
+            question
+            for question in client.get_all_open_questions_from_tournament("bot-testing-area")
+            if question.id_of_post == args.test_post_id
+        ]
+        if len(matches) != 1:
+            parser.error(
+                "--test-post-id must match exactly one open question in the bot testing area."
             )
-        )
+        print(f"Matched one open testing-area question for post {args.test_post_id}.")
+        forecast_reports = [
+            asyncio.run(
+                template_bot.forecast_question(matches[0], return_exceptions=True)
+            )
+        ]
 
-    template_bot.log_report_summary(forecast_reports)
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
-        tournament_url=TOURNAMENT_URLS.get(run_mode),
+        tournament_url=PROJECT_URLS.get(args.pilot_project) or TOURNAMENT_URLS[run_mode],
         show_error_details=not private_rules_active,
     )
+    if not private_rules_active:
+        template_bot.log_report_summary(forecast_reports)
+    elif any(isinstance(report, BaseException) for report in forecast_reports):
+        raise SystemExit(1)
