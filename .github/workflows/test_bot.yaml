@@ -44,7 +44,8 @@ jobs:
           models = {'A': [gpt]*5, 'B': [gpt]*3+[deepseek, gemini]}
           prices = {gpt:(2.5,10), deepseek:(0.30,0.50), gemini:(0.15,0.60)}
           cap = 0.94
-          max_tokens = 220
+          max_tokens = {gpt:220, deepseek:1200, gemini:1200}
+          format_rule = 'Use the provided forecast rules internally. Reply with exactly one line: Probability: ZZ%. Replace ZZ with your estimated percentage. Do not write any reasoning, headings or extra text.'
           temperature = 0.3
           min_valid = 3
           key = os.getenv('OPENROUTER_API_KEY', '').strip()
@@ -86,11 +87,11 @@ jobs:
               if not marker:
                   raise SystemExit('Production forecast format changed before model requests.')
               for arm in models:
-                  prompt = prefix + (rules+'\n\n' if arm=='B' else '') + ('Follow the analytical steps privately. Do not show any analysis. Output only the single probability line below, without Markdown.\n\n') + marker + suffix
-                  prompts[arm].append(dict(id=row['id'], prompt_sha256=sha(prompt.encode())))
+                  prompt = prefix + (rules+'\n\n' if arm=='B' else '') + marker + suffix
+                  prompts[arm].append(dict(id=row['id'], prompt_sha256=sha((format_rule+"\n"+prompt).encode())))
                   for slot, model in enumerate(models[arm],1):
                       ip, op = prices[model]
-                      bound = ((len(prompt.encode())+256)*ip + max_tokens*op)/1e6
+                      bound = ((len(prompt.encode())+len(format_rule.encode())+256)*ip + max_tokens[model]*op)/1e6
                       jobs.append((arm,row['id'],slot,model,prompt,bound))
           random.Random(613).shuffle(jobs)
           pilot = [next(j for j in jobs if j[0]==arm and j[3]==model)
@@ -103,13 +104,11 @@ jobs:
 
           def forecast(model, prompt):
               ip, op = prices[model]
-              body = dict(model=model, messages=[dict(role='user',content=prompt)], max_tokens=max_tokens,
+              body = dict(model=model, messages=[dict(role='system',content=format_rule), dict(role='user',content=prompt)], max_tokens=max_tokens[model],
                           temperature=temperature, usage={'include':True},
                           provider={'require_parameters':True,'max_price':{'prompt':ip,'completion':op,'request':0}})
-              if model==deepseek:
+              if model in (deepseek,gemini):
                   body['reasoning'] = dict(enabled=False,exclude=True)
-              if model==gemini:
-                  body['reasoning'] = dict(effort='none',exclude=True)
               req = Request('https://openrouter.ai/api/v1/chat/completions', data=json.dumps(body).encode(),
                             headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
               try:
@@ -124,6 +123,8 @@ jobs:
               returned = data.get('model')
               p = 最後一行機率(options[0].get('message',{}).get('content') or '') if options and returned==model else None
               return dict(p=p,cost=usage.get('cost'),request_id=data.get('id'),model_returned=returned,
+                          content_chars=len(options[0].get('message',{}).get('content') or '') if options else 0,
+                          reasoning_tokens=(usage.get('completion_tokens_details') or {}).get('reasoning_tokens'),
                           provider=data.get('provider'),finish_reason=options[0].get('finish_reason') if options else None,
                           input_tokens=usage.get('prompt_tokens'),
                           output_tokens=usage.get('completion_tokens'),
@@ -154,8 +155,8 @@ jobs:
                   break
               if index<4:
                   print(f'Pilot {arm} {model}: {error or "valid"}',flush=True)
-              if index<4 and r.get('p') is None:
-                  stop = 'pilot_'+error
+              if index==3 and any(r.get('p') is None for rows in results.values() for r in rows):
+                  stop = 'pilot_format'
                   break
               if started%10==0:
                   print(f'Requests {started}/{len(jobs)}',flush=True)
