@@ -4,9 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       pilot_post_id:
-        description: 'One open post ID from the seasonal tournament'
+        description: 'One open post ID in the selected tournament'
         required: true
         type: string
+      pilot_project:
+        description: 'Tournament for this one-post run'
+        default: seasonal
+        type: choice
+        options:
+          - seasonal
+          - minibench
       submit_pilot:
         description: 'Submit one forecast. Leave unchecked to check the post without model calls.'
         default: false
@@ -41,7 +48,7 @@ jobs:
       - name: Run bot
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            args=(--mode tournament --pilot-post-id="$PILOT_POST_ID")
+            args=(--mode tournament --pilot-project "$PILOT_PROJECT" --pilot-post-id="$PILOT_POST_ID")
             if [[ "$SUBMIT_PILOT" == true ]]; then
               args+=(--submit-pilot)
             fi
@@ -53,6 +60,7 @@ jobs:
         # Store under Settings --> Secrets and variables --> Actions
         env:
           PILOT_POST_ID: ${{ inputs.pilot_post_id }}
+          PILOT_PROJECT: ${{ inputs.pilot_project }}
           SUBMIT_PILOT: ${{ inputs.submit_pilot }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
