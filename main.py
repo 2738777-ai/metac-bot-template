@@ -803,8 +803,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--pilot-post-id",
         type=int,
-        help="Check one unanswered seasonal tournament post without calling models",
+        help="Check one unanswered tournament post without calling models",
     )
+    parser.add_argument("--pilot-project", choices=("seasonal", "minibench"))
     parser.add_argument(
         "--submit-pilot",
         action="store_true",
@@ -824,21 +825,26 @@ if __name__ == "__main__":
         parser.error("--pilot-post-id requires tournament mode and a positive post ID.")
     if args.submit_pilot and args.pilot_post_id is None:
         parser.error("--submit-pilot requires --pilot-post-id.")
+    if args.pilot_project is not None and args.pilot_post_id is None:
+        parser.error("--pilot-project requires --pilot-post-id.")
 
     preflight_only = args.pilot_post_id is not None and not args.submit_pilot
     check_environment(strict=True, require_llm=not preflight_only)
     client = MetaculusClient()
     pilot_question = None
     if args.pilot_post_id is not None:
+        pilot_project = (
+            client.CURRENT_MINIBENCH_ID
+            if args.pilot_project == "minibench"
+            else client.CURRENT_AI_COMPETITION_ID
+        )
         matches = [
             question
-            for question in client.get_all_open_questions_from_tournament(
-                client.CURRENT_AI_COMPETITION_ID
-            )
+            for question in client.get_all_open_questions_from_tournament(pilot_project)
             if question.id_of_post == args.pilot_post_id
         ]
         if len(matches) != 1:
-            parser.error("The pilot must match exactly one open seasonal tournament question.")
+            parser.error("The pilot must match exactly one open question in the selected tournament.")
         pilot_question = matches[0]
         # The SDK can set already_forecasted=False when the API omits history.
         raw_question = pilot_question.api_json.get("question")
@@ -849,7 +855,7 @@ if __name__ == "__main__":
             or forecasts.get("history") != []
         ):
             parser.error("The API must confirm that the bot has no forecasts on this post.")
-        print(f"Matched one unanswered seasonal question for post {args.pilot_post_id}.")
+        print(f"Matched one unanswered question in {pilot_project} for post {args.pilot_post_id}.")
         if preflight_only:
             print("Preflight passed. No model calls or submissions.")
             raise SystemExit(0)
@@ -948,7 +954,11 @@ if __name__ == "__main__":
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
-        tournament_url=TOURNAMENT_URLS.get(run_mode),
+        tournament_url=(
+            "https://www.metaculus.com/tournament/minibench/"
+            if args.pilot_project == "minibench"
+            else TOURNAMENT_URLS.get(run_mode)
+        ),
         show_error_details=not private_rules_active,
     )
     if not private_rules_active:
