@@ -1,81 +1,191 @@
 name: Test Bot
-
 on:
   workflow_dispatch:
-    inputs:
-      test_post_id:
-        description: 'Single post ID; leave blank to list unanswered IDs in a competition'
-        required: false
-        type: string
-      test_question_id:
-        description: 'Optional child question ID for a grouped post'
-        required: false
-        type: string
-      area:
-        description: 'Select a preflight area to check one real tournament post without model calls'
-        type: choice
-        default: seasonal-preflight
-        options:
-          - seasonal-preflight
-          - minibench-preflight
-          - market-pulse-preflight
-          - bot-testing-area
-
-# Add concurrency group to prevent parallel runs
+permissions:
+  contents: read
 concurrency:
-  group: ${{ github.workflow }}
+  group: xiaowang-ensemble-ab-20261203
   cancel-in-progress: false
-
-
-# Daily job to run the simple forecast bot
 jobs:
   forecast_job:
-    runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
-    steps: # sets up the steps that will be run in order
-      # setup repository with all necessary dependencies - keep as is
-      - name: Check out repository
-        uses: actions/checkout@v4
+    if: github.ref == 'refs/heads/xiaowang/ensemble-ab-20261203' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9827ef8a41f17644b12eb50f10e89a948f31e32c
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.0
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v10.3.0
         with:
-          version: "0.13.1"
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run bot
-        run: |
-          case "$TEST_AREA" in
-            seasonal-preflight|minibench-preflight|market-pulse-preflight)
-              args=(--mode tournament --pilot-project "${TEST_AREA%-preflight}")
-              if [[ -z "$TEST_POST_ID" ]]; then
-                args+=(--list-open)
-              else
-                args+=(--pilot-post-id="$TEST_POST_ID")
-              fi
-              if [[ -n "$TEST_QUESTION_ID" ]]; then
-                args+=(--pilot-question-id="$TEST_QUESTION_ID")
-              fi
-              uv run python main.py "${args[@]}"
-              ;;
-            bot-testing-area) uv run python main.py --mode test_questions --test-post-id="$TEST_POST_ID" ;;
-            *) exit 2 ;;
-          esac
-        # this reads the environment variables from the github repository.
-        # Store under Settings --> Secrets and variables --> Actions
+          version: '0.13.1'
+      - name: Run one sealed A/B
         env:
-          TEST_POST_ID: ${{ inputs.test_post_id }}
-          TEST_QUESTION_ID: ${{ inputs.test_question_id }}
-          TEST_AREA: ${{ inputs.area }}
-          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
-          XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
-          XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}
-          XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
-          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
-          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
-          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+          XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: |
+          uv run --locked python - <<'PY'
+          import base64, hashlib, json, os, random, statistics, sys, time
+          from collections import defaultdict
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          sys.path.insert(0, 'experiments/precheck_ab')
+          from ab_eval import 組提示, 最後一行機率
+
+          gpt = 'openai/gpt-4o-2024-11-20'
+          claude = 'anthropic/claude-haiku-4.5'
+          gemini = 'google/gemini-2.5-flash-lite'
+          models = {'A': [gpt]*5, 'B': [gpt]*3+[claude, gemini]}
+          prices = {gpt:(2.5,10), claude:(1,5), gemini:(0.1,0.4)}
+          cap = 0.95
+          max_tokens = 180
+          temperature = 0.3
+          min_valid = 3
+          key = os.getenv('OPENROUTER_API_KEY', '').strip()
+          rules = os.getenv('XIAOWANG_FORECAST_RULES', '').strip()
+          if not (key and rules):
+              raise SystemExit('Required credential or lens missing. Zero model requests.')
+
+          def sha(raw):
+              return hashlib.sha256(raw).hexdigest()
+
+          source_url = 'https://raw.githubusercontent.com/forecastingresearch/forecastbench-datasets/main/datasets/question_sets/2026-09-27-llm.json'
+          with urlopen(source_url, timeout=35) as response:
+              raw = response.read(3000000)
+          expected = 'aa51aea53b5a259140d4e64a547869d595c52248368fbe7708b0cdfd26ce8e5c'
+          if sha(raw) != expected:
+              raise SystemExit('Public question snapshot does not match. Zero model requests.')
+          snapshot = json.loads(raw)
+          indexed = {q['id']:q for q in snapshot['questions']}
+          chosen = ['40965','44913','41804','43637','KXRAINSEAM-26SEP-2','KXGDP-26OCT30-T3.0',
+                    'KXMLBWINS-BAL-26-T80','KXBRENTMON-26SEP3017-T71.99','KXRT-WILD-85',
+                    'L0Z26cRAUt','KXRIVN-26OCTDELIV-13500','43490']
+          questions = []
+          for i in chosen:
+              q = indexed[i]
+              as_of = snapshot['forecast_due_date']
+              freeze = q['freeze_datetime'][:10]
+              if not ('2025-10-16' < q['market_info_open_datetime'][:10] <= freeze <= as_of):
+                  raise SystemExit('Question date outside frozen scope. Zero model requests.')
+              market = float(q['freeze_datetime_value'])*100
+              questions.append(dict(id=q['source']+':'+i, as_of=as_of, url=q['url'],
+                  question_text=q['question'], background_info=q['background'] or '',
+                  resolution_criteria=q['market_info_resolution_criteria'] or q['resolution_criteria'],
+                  context=f"ForecastBench archived the {q['source']} probability of Yes on {freeze}: {market:.2f}%. This is an estimate, not a result."))
+          cohort = dict(questions=questions, model_cutoff='2025-10-16', premise_guard=False, snapshot=source_url)
+          prompts = defaultdict(list)
+          jobs = []
+          for row in 組提示(questions, 'A', False, False):
+              prefix, marker, suffix = row['prompt'].rpartition('The last thing you write')
+              if not marker:
+                  raise SystemExit('Production forecast format changed before model requests.')
+              prefix += 'Fit your entire analysis into at most 45 words, then write the prescribed final line. Use no tools.\n\n'
+              for arm in models:
+                  prompt = prefix + (rules+'\n\n' if arm=='B' else '') + marker + suffix
+                  prompts[arm].append(dict(id=row['id'], prompt_sha256=sha(prompt.encode())))
+                  for slot, model in enumerate(models[arm],1):
+                      ip, op = prices[model]
+                      bound = ((len(prompt.encode())+256)*ip + max_tokens*op)/1e6
+                      jobs.append((arm,row['id'],slot,model,prompt,bound))
+          random.Random(613).shuffle(jobs)
+          pilot = [next(j for j in jobs if j[0]==arm and j[3]==model)
+                   for arm,model in [('A',gpt),('B',claude),('B',gemini),('B',gpt)]]
+          jobs = pilot + [j for j in jobs if j not in pilot]
+          budget = sum(j[-1] for j in jobs)
+          print(f'Plan: {len(questions)} questions, {len(jobs)} requests, price ceiling {budget:.6f} USD.',flush=True)
+          if budget > cap:
+              raise SystemExit('Plan exceeds ceiling. Zero model requests.')
+
+          def forecast(model, prompt):
+              ip, op = prices[model]
+              body = dict(model=model, messages=[dict(role='user',content=prompt)], max_tokens=max_tokens,
+                          temperature=temperature, usage={'include':True},
+                          provider={'require_parameters':True,'max_price':{'prompt':ip,'completion':op,'request':0}})
+              if model==gemini:
+                  body['reasoning'] = dict(effort='none',exclude=True)
+              req = Request('https://openrouter.ai/api/v1/chat/completions', data=json.dumps(body).encode(),
+                            headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
+              try:
+                  with urlopen(req, timeout=35) as response:
+                      data = json.load(response)
+              except HTTPError as exc:
+                  return dict(error='HTTP_'+str(exc.code), cost=None)
+              except (URLError,TimeoutError,ValueError):
+                  return dict(error='transport_or_json', cost=None)
+              options = data.get('choices') or []
+              usage = data.get('usage') or {}
+              returned = data.get('model')
+              p = 最後一行機率(options[0].get('message',{}).get('content') or '') if options and returned==model else None
+              return dict(p=p,cost=usage.get('cost'),request_id=data.get('id'),model_returned=returned,
+                          provider=data.get('provider'),input_tokens=usage.get('prompt_tokens'),
+                          output_tokens=usage.get('completion_tokens'),
+                          error=None if p is not None else ('model_id' if returned!=model else 'format'))
+
+          results = defaultdict(list)
+          spent, reserved, started, stop = 0.0, 0.0, 0, None
+          for index,(arm,qid,slot,model,prompt,bound) in enumerate(jobs):
+              if reserved+bound > cap:
+                  stop = 'budget'
+                  break
+              reserved += bound
+              if index:
+                  time.sleep(1.5)
+              r = forecast(model,prompt)
+              started += 1
+              r.update(slot=slot,model=model)
+              results[arm,qid].append(r)
+              cost = r.get('cost')
+              error = r.get('error') or ''
+              if type(cost) in (int,float):
+                  spent += cost
+                  if cost > bound or spent > cap:
+                      stop = 'price_mismatch'
+                      break
+              elif error not in ('HTTP_429','HTTP_503','HTTP_502'):
+                  stop = error or 'missing_cost'
+                  break
+              if index<4 and r.get('p') is None:
+                  stop = 'pilot_'+error
+                  break
+              if started%10==0:
+                  print(f'Requests {started}/{len(jobs)}',flush=True)
+
+          def dump(value):
+              return (json.dumps(value,ensure_ascii=False,sort_keys=True)+'\n').encode()
+
+          config = dict(run_kind='live',models=models,temperature=temperature,max_output_tokens=max_tokens,
+                        min_valid_per_arm_and_question=min_valid,usd_ceiling=cap,usd_planned_upper_bound=budget,
+                        usd_reported=spent,started=started,planned=len(jobs),stop=stop,source_data_sha256=expected,
+                        unpriced_calls=sum(r['cost'] is None for rows in results.values() for r in rows))
+          files = {'cohort.json':dump(cohort),'config.json':dump(config)}
+          for arm in models:
+              files[f'prompts_{arm}.jsonl'] = b''.join(map(dump,prompts[arm]))
+              rows = []
+              for q in questions:
+                  key_id=q['id']
+                  samples=sorted(results[arm,key_id],key=lambda r:r['slot'])
+                  values=[r['p'] for r in samples if r.get('p') is not None]
+                  rows.append(dict(id=key_id,p=statistics.median(values) if len(values)>=min_valid else None,samples=samples))
+              files[f'preds_{arm}.jsonl'] = b''.join(map(dump,rows))
+          files['seal.json'] = dump(dict(files={name:sha(content) for name,content in files.items()}))
+          out=Path('ensemble-receipt')
+          out.mkdir()
+          for name,content in files.items():
+              (out/name).write_bytes(content)
+          print(f'Receipt: {started}/{len(jobs)} calls, reported USD {spent:.6f}, stop={stop}.',flush=True)
+          if stop:
+              sys.exit(2)
+          PY
+      - name: Save sealed receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaowang-ensemble-receipt
+          path: ensemble-receipt/
+          if-no-files-found: warn
