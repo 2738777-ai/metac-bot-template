@@ -1,5 +1,6 @@
 """錯題本的檢查器：照法典逐條測，不連網、不叫模型。"""
 import json, math, random, sys, tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from error_book import Entry, calibrate, load, log_score, MIN_RESOLVED, LOW, HIGH
@@ -11,7 +12,9 @@ def 造(n, 太滿=1.0, seed=1, 起=0):
     for i in range(n):
         q = rng.uniform(0.05, 0.95); y = int(rng.random() < q)
         x = math.log(q / (1 - q)) * 太滿; p = 1 / (1 + math.exp(-x))
-        d = f"2026-{(起+i)//28%12+1:02d}-{(起+i)%28+1:02d}T{i%24:02d}:00"; out.append(Entry(f"q{起+i}", p, y, d, d + "+1"))
+        submitted = datetime(2026, (起+i)//28%12+1, (起+i)%28+1, i%24, tzinfo=timezone.utc)
+        resolved = submitted + timedelta(hours=1)
+        out.append(Entry(f"q{起+i}", p, y, submitted.isoformat(), resolved.isoformat()))
     return out
 
 
@@ -70,6 +73,20 @@ def test_法典三_ChatGPT反例_隔天才揭曉的題不准用():
     d = calibrate(0.95, 書, "2026-07-25")
     assert not d.applied and d.p_out == 0.95, d
     assert calibrate(0.95, 書, "2026-08-03").reason.startswith(("a=", "自我考試"))   # 8/3 之後 50 題都已知，才進入校正判斷
+
+
+def test_法典三_不同時區按實際揭曉時間篩選():
+    cutoff = "2026-08-01T00:00:00Z"
+    history = [
+        Entry(str(i), 0.9, i % 2, f"2026-07-01T00:{i:02d}:00", "2026-07-20")
+        for i in range(49)
+    ]
+    for resolved_at in ("2026-07-31T23:30:00-02:00", "2026-07-31T20:00:00-04:00", "1900-99-99"):
+        last = Entry("49", 0.9, 1, "2026-07-01T00:49:00", resolved_at)
+        decision = calibrate(0.95, history + [last], cutoff)
+        assert not decision.applied and decision.p_out == 0.95, (resolved_at, decision)
+    early = Entry("49", 0.9, 1, "2026-07-01T00:49:00", "2026-08-01T07:59:59+08:00")
+    assert calibrate(0.95, history + [early], cutoff).applied
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 法典（先寫規矩，程式照規矩跑）：
   一、只記已揭曉的是非題：題號、送出機率、結果（0/1）、送出時間、揭曉時間、眼鏡版本。沒有揭曉時間的不收。
   二、已揭曉少於 MIN_RESOLVED 題：不校正，原值輸出。
-  三、校正只用「揭曉時間早於這一題送出時間」的舊題：當下還不知道答案的題，一律不准用（ChatGPT 抓到的反例：第 50 題隔天才揭曉）。
+  三、校正只用「揭曉時間早於這一題送出時間」的舊題。比較及排序前一律轉為 UTC，無時區的舊資料按 UTC 解讀。
   四、校正方法：在對數勝算上畫一條線  logit(p') = a + b·logit(p)，往「不校正」(a=0, b=1) 收。
   五、套用前先自我考試：用時間較晚的三成舊題當考卷，校正後對數分數沒有明顯變好（至少 MARGIN）就不套用。
   六、校正後仍夾在 2%～98%。
@@ -12,6 +12,7 @@
 from __future__ import annotations
 import json, math
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 MIN_RESOLVED = 50
@@ -33,6 +34,18 @@ def _clamp(p: float) -> float:
     return min(HIGH, max(LOW, p))
 
 
+def _parse_utc(value: str | None) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+        if timestamp.tzinfo is None:
+            return timestamp.replace(tzinfo=timezone.utc)
+        return timestamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
 @dataclass(frozen=True)
 class Entry:
     qid: str
@@ -51,8 +64,15 @@ def load(path: str | Path) -> list[Entry]:
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             r = json.loads(line)
-            if r.get("outcome") in (0, 1) and 0 <= float(r["p"]) <= 1 and r.get("resolved_at"):      # 法典一
-                out.append(Entry(str(r["qid"]), float(r["p"]), int(r["outcome"]), r["submitted_at"], r["resolved_at"], r.get("version", "")))
+            submitted = r.get("submitted_at")
+            resolved = r.get("resolved_at")
+            if (
+                r.get("outcome") in (0, 1)
+                and 0 <= float(r["p"]) <= 1
+                and _parse_utc(submitted) is not None
+                and _parse_utc(resolved) is not None
+            ):
+                out.append(Entry(str(r["qid"]), float(r["p"]), int(r["outcome"]), submitted, resolved, r.get("version", "")))
     return out
 
 
@@ -88,7 +108,19 @@ class Decision:
 
 
 def calibrate(p: float, history: list[Entry], now: str) -> Decision:
-    past = sorted([e for e in history if e.resolved_at < now], key=lambda e: e.submitted_at)    # 法典三
+    cutoff = _parse_utc(now)
+    if cutoff is None:
+        raise ValueError("Forecast time must be a valid ISO 8601 date or timestamp")
+
+    known = []
+    for entry in history:
+        resolved = _parse_utc(entry.resolved_at)
+        submitted = _parse_utc(entry.submitted_at)
+        if submitted is not None and resolved is not None and resolved < cutoff:
+            known.append((submitted, entry))
+    known.sort(key=lambda pair: pair[0])
+    past = [entry for _, entry in known]
+
     p = _clamp(p)
     if len(past) < MIN_RESOLVED:                                                               # 法典二
         return Decision(p, p, False, f"已揭曉 {len(past)} 題，未滿 {MIN_RESOLVED} 題，不校正")
