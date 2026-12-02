@@ -339,6 +339,23 @@ class FallTemplateBot2026(ForecastBot):
     async def _run_forecast_on_binary(
         self, question: BinaryQuestion, research: str
     ) -> ReasonedPrediction[float]:
+        if xw.dynamic_focus_enabled():
+            criteria_intro = "Use the following resolution criteria:"
+            rationale = "Reason briefly if useful. The final probability line is the only required format."
+        else:
+            criteria_intro = (
+                "This question's outcome will be determined by the specific criteria below. "
+                "These criteria have not yet been satisfied:"
+            )
+            rationale = (
+                "Before answering you write:\n"
+                "(a) The time left until the outcome to the question is known.\n"
+                "(b) The status quo outcome if nothing changed.\n"
+                "(c) A brief description of a scenario that results in a No outcome.\n"
+                "(d) A brief description of a scenario that results in a Yes outcome.\n\n"
+                "You write your rationale remembering that good forecasters put extra weight on the "
+                "status quo outcome since the world changes slowly most of the time."
+            )
         prompt = clean_indents(
             f"""
             You are a professional forecaster interviewing for a job.
@@ -350,7 +367,7 @@ class FallTemplateBot2026(ForecastBot):
             {question.background_info}
 
 
-            This question's outcome will be determined by the specific criteria below. These criteria have not yet been satisfied:
+            {criteria_intro}
             {question.resolution_criteria}
 
             {question.fine_print}
@@ -361,19 +378,13 @@ class FallTemplateBot2026(ForecastBot):
 
             Today is {datetime.now().strftime("%Y-%m-%d")}.
 
-            Before answering you write:
-            (a) The time left until the outcome to the question is known.
-            (b) The status quo outcome if nothing changed.
-            (c) A brief description of a scenario that results in a No outcome.
-            (d) A brief description of a scenario that results in a Yes outcome.
-
-            You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
+            {rationale}
             {self._get_conditional_disclaimer_if_necessary(question)}
 
             The last thing you write is your final answer as: "Probability: ZZ%", 0-100
             """
         )
-        prompt = xw.add_forecast(prompt)
+        prompt = xw.add_forecast(prompt, research=research)
 
         return await self._binary_prompt_to_forecast(question, prompt)
 
