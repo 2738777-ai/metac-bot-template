@@ -72,6 +72,17 @@ def _binary_final_line(reasoning: str) -> str:
     return last_line.replace("：", ":")
 
 
+def _is_confirmed_unanswered(question: MetaculusQuestion) -> bool:
+    # The SDK may default already_forecasted to False when history is missing.
+    raw_question = question.api_json.get("question")
+    forecasts = raw_question.get("my_forecasts") if isinstance(raw_question, dict) else None
+    return (
+        question.already_forecasted is False
+        and isinstance(forecasts, dict)
+        and forecasts.get("history") == []
+    )
+
+
 class _PacedOpenRouterReasoner(GeneralLlm):
     """Share one request cadence across the SDK's parallel forecast samples."""
 
@@ -883,11 +894,23 @@ if __name__ == "__main__":
         type=int,
         help="Check one unanswered tournament post without calling models",
     )
-    parser.add_argument("--pilot-project", choices=("seasonal", "minibench"))
+    parser.add_argument(
+        "--pilot-question-id",
+        type=int,
+        help="Select one question inside a grouped tournament post",
+    )
+    parser.add_argument(
+        "--pilot-project", choices=("seasonal", "minibench", "market-pulse")
+    )
+    parser.add_argument(
+        "--list-open",
+        action="store_true",
+        help="List confirmed unanswered IDs for the selected tournament",
+    )
     parser.add_argument(
         "--submit-pilot",
         action="store_true",
-        help="Forecast and submit the checked seasonal tournament post",
+        help="Forecast and submit the checked tournament question",
     )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
@@ -903,37 +926,47 @@ if __name__ == "__main__":
         parser.error("--pilot-post-id requires tournament mode and a positive post ID.")
     if args.submit_pilot and args.pilot_post_id is None:
         parser.error("--submit-pilot requires --pilot-post-id.")
-    if args.pilot_project is not None and args.pilot_post_id is None:
-        parser.error("--pilot-project requires --pilot-post-id.")
+    if args.pilot_question_id is not None and (
+        args.pilot_post_id is None or args.pilot_question_id < 1
+    ):
+        parser.error("--pilot-question-id requires a positive ID and --pilot-post-id.")
+    if args.list_open and (
+        run_mode != "tournament" or not args.pilot_project or args.pilot_post_id is not None
+    ):
+        parser.error("--list-open requires a tournament project and no post ID.")
+    if args.pilot_project is not None and args.pilot_post_id is None and not args.list_open:
+        parser.error("--pilot-project requires --pilot-post-id or --list-open.")
 
-    preflight_only = args.pilot_post_id is not None and not args.submit_pilot
+    preflight_only = args.list_open or (args.pilot_post_id is not None and not args.submit_pilot)
     check_environment(strict=True, require_llm=not preflight_only)
     client = MetaculusClient()
     pilot_question = None
-    if args.pilot_post_id is not None:
-        pilot_project = (
-            client.CURRENT_MINIBENCH_ID
-            if args.pilot_project == "minibench"
-            else client.CURRENT_AI_COMPETITION_ID
-        )
+    if args.list_open or args.pilot_post_id is not None:
+        pilot_project = {
+            "seasonal": client.CURRENT_AI_COMPETITION_ID,
+            "minibench": client.CURRENT_MINIBENCH_ID,
+            "market-pulse": "market-pulse-26q4",
+        }[args.pilot_project or "seasonal"]
+        open_questions = client.get_all_open_questions_from_tournament(pilot_project)
+        if args.list_open:
+            unanswered = [q for q in open_questions if _is_confirmed_unanswered(q)]
+            print(f"{len(unanswered)} confirmed unanswered in {pilot_project}.")
+            for question in unanswered:
+                print(f"post={question.id_of_post} question={question.id_of_question} type={type(question).__name__}")
+            print("No model calls or submissions.")
+            raise SystemExit(0)
         matches = [
             question
-            for question in client.get_all_open_questions_from_tournament(pilot_project)
+            for question in open_questions
             if question.id_of_post == args.pilot_post_id
+            and (args.pilot_question_id is None or question.id_of_question == args.pilot_question_id)
         ]
         if len(matches) != 1:
-            parser.error("The pilot must match exactly one open question in the selected tournament.")
+            parser.error("The pilot must match exactly one open question. For a group, specify --pilot-question-id.")
         pilot_question = matches[0]
-        # The SDK can set already_forecasted=False when the API omits history.
-        raw_question = pilot_question.api_json.get("question")
-        forecasts = raw_question.get("my_forecasts") if isinstance(raw_question, dict) else None
-        if (
-            pilot_question.already_forecasted is not False
-            or not isinstance(forecasts, dict)
-            or forecasts.get("history") != []
-        ):
-            parser.error("The API must confirm that the bot has no forecasts on this post.")
-        print(f"Matched one unanswered question in {pilot_project} for post {args.pilot_post_id}.")
+        if not _is_confirmed_unanswered(pilot_question):
+            parser.error("The API must confirm that the bot has no forecasts on this question.")
+        print(f"Matched one unanswered question in {pilot_project} for post {args.pilot_post_id}, question {pilot_question.id_of_question}.")
         if preflight_only:
             print("Preflight passed. No model calls or submissions.")
             raise SystemExit(0)
@@ -974,6 +1007,10 @@ if __name__ == "__main__":
         "tournament": "https://www.metaculus.com/tournament/fall-futureeval-2026/",
         "metaculus_cup": "https://www.metaculus.com/tournament/metaculus-cup-fall-2026/",
         "test_questions": "https://www.metaculus.com/tournament/bot-testing-area/",
+    }
+    PROJECT_URLS = {
+        "minibench": "https://www.metaculus.com/tournament/minibench/",
+        "market-pulse": "https://www.metaculus.com/tournament/market-pulse-26q4/",
     }
 
     # Dispatch on mode. Each branch produces a list of ForecastReport (or
@@ -1032,11 +1069,7 @@ if __name__ == "__main__":
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
-        tournament_url=(
-            "https://www.metaculus.com/tournament/minibench/"
-            if args.pilot_project == "minibench"
-            else TOURNAMENT_URLS.get(run_mode)
-        ),
+        tournament_url=PROJECT_URLS.get(args.pilot_project) or TOURNAMENT_URLS[run_mode],
         show_error_details=not private_rules_active,
     )
     if not private_rules_active:
