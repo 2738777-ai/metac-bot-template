@@ -39,11 +39,11 @@ jobs:
           from ab_eval import 組提示, 最後一行機率
 
           gpt = 'openai/gpt-4o-2024-11-20'
-          claude = 'anthropic/claude-haiku-4.5'
+          deepseek = 'deepseek/deepseek-v3.2'
           gemini = 'google/gemini-2.5-flash-lite'
-          models = {'A': [gpt]*5, 'B': [gpt]*3+[claude, gemini]}
-          prices = {gpt:(2.5,10), claude:(1,5), gemini:(0.1,0.4)}
-          cap = 0.947
+          models = {'A': [gpt]*5, 'B': [gpt]*3+[deepseek, gemini]}
+          prices = {gpt:(2.5,10), deepseek:(0.30,0.50), gemini:(0.15,0.60)}
+          cap = 0.94
           max_tokens = 220
           temperature = 0.3
           min_valid = 3
@@ -71,14 +71,14 @@ jobs:
               q = indexed[i]
               as_of = snapshot['forecast_due_date']
               freeze = q['freeze_datetime'][:10]
-              if not ('2025-10-16' < q['market_info_open_datetime'][:10] <= freeze <= as_of):
+              if not ('2025-12-02' < q['market_info_open_datetime'][:10] <= freeze <= as_of):
                   raise SystemExit('Question date outside frozen scope. Zero model requests.')
               market = float(q['freeze_datetime_value'])*100
               questions.append(dict(id=q['source']+':'+i, as_of=as_of, url=q['url'],
                   question_text=q['question'], background_info=q['background'] or '',
                   resolution_criteria=q['market_info_resolution_criteria'] or q['resolution_criteria'],
                   context=f"ForecastBench archived the {q['source']} probability of Yes on {freeze}: {market:.2f}%. This is an estimate, not a result."))
-          cohort = dict(questions=questions, model_cutoff='2025-10-16', premise_guard=False, snapshot=source_url)
+          cohort = dict(questions=questions, model_cutoff='2025-12-02', premise_guard=False, snapshot=source_url)
           prompts = defaultdict(list)
           jobs = []
           for row in 組提示(questions, 'A', False, False):
@@ -94,7 +94,7 @@ jobs:
                       jobs.append((arm,row['id'],slot,model,prompt,bound))
           random.Random(613).shuffle(jobs)
           pilot = [next(j for j in jobs if j[0]==arm and j[3]==model)
-                   for arm,model in [('A',gpt),('B',claude),('B',gemini),('B',gpt)]]
+                   for arm,model in [('A',gpt),('B',gemini),('B',deepseek),('B',gpt)]]
           jobs = pilot + [j for j in jobs if j not in pilot]
           budget = sum(j[-1] for j in jobs)
           print(f'Plan: {len(questions)} questions, {len(jobs)} requests, price ceiling {budget:.6f} USD.',flush=True)
@@ -106,6 +106,8 @@ jobs:
               body = dict(model=model, messages=[dict(role='user',content=prompt)], max_tokens=max_tokens,
                           temperature=temperature, usage={'include':True},
                           provider={'require_parameters':True,'max_price':{'prompt':ip,'completion':op,'request':0}})
+              if model==deepseek:
+                  body['reasoning'] = dict(enabled=False,exclude=True)
               if model==gemini:
                   body['reasoning'] = dict(effort='none',exclude=True)
               req = Request('https://openrouter.ai/api/v1/chat/completions', data=json.dumps(body).encode(),
@@ -174,7 +176,7 @@ jobs:
                   samples=sorted(results[arm,key_id],key=lambda r:r['slot'])
                   values=[r['p'] for r in samples if r.get('p') is not None]
                   present = {r['model'] for r in samples if r.get('p') is not None}
-                  valid = len(values)>=min_valid and (arm=='A' or {gpt,claude,gemini} <= present)
+                  valid = len(values)>=min_valid and (arm=='A' or {gpt,deepseek,gemini} <= present)
                   rows.append(dict(id=key_id,p=statistics.median(values) if valid else None,samples=samples))
               files[f'preds_{arm}.jsonl'] = b''.join(map(dump,rows))
           files['seal.json'] = dump(dict(files={name:sha(content) for name,content in files.items()}))
