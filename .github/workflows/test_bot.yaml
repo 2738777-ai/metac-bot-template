@@ -8,11 +8,12 @@ on:
         required: true
         type: string
       area:
-        description: 'Select seasonal-preflight to check a real tournament post without model calls'
+        description: 'Select a preflight area to check one real tournament post without model calls'
         type: choice
         default: seasonal-preflight
         options:
           - seasonal-preflight
+          - minibench-preflight
           - bot-testing-area
 
 # Add concurrency group to prevent parallel runs
@@ -42,6 +43,7 @@ jobs:
         run: |
           case "$TEST_AREA" in
             seasonal-preflight) uv run python main.py --mode tournament --pilot-post-id="$TEST_POST_ID" ;;
+            minibench-preflight) uv run python main.py --mode tournament --pilot-project minibench --pilot-post-id="$TEST_POST_ID" ;;
             bot-testing-area) uv run python main.py --mode test_questions --test-post-id="$TEST_POST_ID" ;;
             *) exit 2 ;;
           esac
