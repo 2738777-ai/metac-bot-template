@@ -2,6 +2,15 @@ name: Forecast on new AI tournament questions
 
 on:
   workflow_dispatch:
+    inputs:
+      pilot_post_id:
+        description: 'One open post ID from the seasonal tournament'
+        required: true
+        type: string
+      submit_pilot:
+        description: 'Submit one forecast. Leave unchecked to check the post without model calls.'
+        default: false
+        type: boolean
   schedule:
     - cron: "7,27,47 * * * *" # every 20 min, offset off the hour. Make sure to skip already-forecasted questions!
 
@@ -14,7 +23,7 @@ concurrency:
 # Daily job to run the simple forecast bot
 jobs:
   forecast_job:
-    if: vars.XIAOWANG_LIVE == '1'
+    if: github.event_name == 'workflow_dispatch' || vars.XIAOWANG_LIVE == '1'
     runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
     steps: # sets up the steps that will be run in order
       # setup repository with all necessary dependencies - keep as is
@@ -31,10 +40,20 @@ jobs:
         run: uv sync --locked
       - name: Run bot
         run: |
-          uv run python main.py
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            args=(--mode tournament --pilot-post-id="$PILOT_POST_ID")
+            if [[ "$SUBMIT_PILOT" == true ]]; then
+              args+=(--submit-pilot)
+            fi
+            uv run python main.py "${args[@]}"
+          else
+            uv run python main.py
+          fi
         # this reads the environment variables from the github repository.
         # Store under Settings --> Secrets and variables --> Actions
         env:
+          PILOT_POST_ID: ${{ inputs.pilot_post_id }}
+          SUBMIT_PILOT: ${{ inputs.submit_pilot }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
           XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}
