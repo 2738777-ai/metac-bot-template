@@ -14,6 +14,11 @@ on:
         options:
           - seasonal
           - minibench
+          - market-pulse
+      pilot_question_id:
+        description: 'Optional child question ID for a grouped post'
+        required: false
+        type: string
       submit_pilot:
         description: 'Submit one forecast. Leave unchecked to check the post without model calls.'
         default: false
@@ -49,6 +54,9 @@ jobs:
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             args=(--mode tournament --pilot-project "$PILOT_PROJECT" --pilot-post-id="$PILOT_POST_ID")
+            if [[ -n "$PILOT_QUESTION_ID" ]]; then
+              args+=(--pilot-question-id="$PILOT_QUESTION_ID")
+            fi
             if [[ "$SUBMIT_PILOT" == true ]]; then
               args+=(--submit-pilot)
             fi
@@ -61,6 +69,7 @@ jobs:
         env:
           PILOT_POST_ID: ${{ inputs.pilot_post_id }}
           PILOT_PROJECT: ${{ inputs.pilot_project }}
+          PILOT_QUESTION_ID: ${{ inputs.pilot_question_id }}
           SUBMIT_PILOT: ${{ inputs.submit_pilot }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
