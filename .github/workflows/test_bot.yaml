@@ -29,7 +29,7 @@ jobs:
           LITELLM_LOCAL_MODEL_COST_MAP: 'True'
         run: |
           uv run --locked python - <<'PY'
-          import base64, hashlib, json, os, random, statistics, sys, time
+          import hashlib, json, os, random, statistics, sys, time
           from collections import defaultdict
           from pathlib import Path
           from urllib.error import HTTPError, URLError
@@ -43,8 +43,8 @@ jobs:
           gemini = 'google/gemini-2.5-flash-lite'
           models = {'A': [gpt]*5, 'B': [gpt]*3+[claude, gemini]}
           prices = {gpt:(2.5,10), claude:(1,5), gemini:(0.1,0.4)}
-          cap = 0.95
-          max_tokens = 180
+          cap = 0.947
+          max_tokens = 220
           temperature = 0.3
           min_valid = 3
           key = os.getenv('OPENROUTER_API_KEY', '').strip()
@@ -85,9 +85,8 @@ jobs:
               prefix, marker, suffix = row['prompt'].rpartition('The last thing you write')
               if not marker:
                   raise SystemExit('Production forecast format changed before model requests.')
-              prefix += 'Fit your entire analysis into at most 45 words, then write the prescribed final line. Use no tools.\n\n'
               for arm in models:
-                  prompt = prefix + (rules+'\n\n' if arm=='B' else '') + marker + suffix
+                  prompt = prefix + (rules+'\n\n' if arm=='B' else '') + ('Follow the analytical steps privately. Do not show any analysis. Output only the single probability line below, without Markdown.\n\n') + marker + suffix
                   prompts[arm].append(dict(id=row['id'], prompt_sha256=sha(prompt.encode())))
                   for slot, model in enumerate(models[arm],1):
                       ip, op = prices[model]
@@ -123,7 +122,8 @@ jobs:
               returned = data.get('model')
               p = 最後一行機率(options[0].get('message',{}).get('content') or '') if options and returned==model else None
               return dict(p=p,cost=usage.get('cost'),request_id=data.get('id'),model_returned=returned,
-                          provider=data.get('provider'),input_tokens=usage.get('prompt_tokens'),
+                          provider=data.get('provider'),finish_reason=options[0].get('finish_reason') if options else None,
+                          input_tokens=usage.get('prompt_tokens'),
                           output_tokens=usage.get('completion_tokens'),
                           error=None if p is not None else ('model_id' if returned!=model else 'format'))
 
@@ -150,6 +150,8 @@ jobs:
               elif error not in ('HTTP_429','HTTP_503','HTTP_502'):
                   stop = error or 'missing_cost'
                   break
+              if index<4:
+                  print(f'Pilot {arm} {model}: {error or "valid"}',flush=True)
               if index<4 and r.get('p') is None:
                   stop = 'pilot_'+error
                   break
@@ -171,7 +173,9 @@ jobs:
                   key_id=q['id']
                   samples=sorted(results[arm,key_id],key=lambda r:r['slot'])
                   values=[r['p'] for r in samples if r.get('p') is not None]
-                  rows.append(dict(id=key_id,p=statistics.median(values) if len(values)>=min_valid else None,samples=samples))
+                  present = {r['model'] for r in samples if r.get('p') is not None}
+                  valid = len(values)>=min_valid and (arm=='A' or {gpt,claude,gemini} <= present)
+                  rows.append(dict(id=key_id,p=statistics.median(values) if valid else None,samples=samples))
               files[f'preds_{arm}.jsonl'] = b''.join(map(dump,rows))
           files['seal.json'] = dump(dict(files={name:sha(content) for name,content in files.items()}))
           out=Path('ensemble-receipt')
