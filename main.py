@@ -800,6 +800,16 @@ if __name__ == "__main__":
         type=int,
         help="Forecast a single open post in the bot testing area",
     )
+    parser.add_argument(
+        "--pilot-post-id",
+        type=int,
+        help="Check one unanswered seasonal tournament post without calling models",
+    )
+    parser.add_argument(
+        "--submit-pilot",
+        action="store_true",
+        help="Forecast and submit the checked seasonal tournament post",
+    )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
     if run_mode == "test_questions":
@@ -808,7 +818,44 @@ if __name__ == "__main__":
     elif args.test_post_id is not None:
         parser.error("--test-post-id is only supported in test_questions mode.")
 
-    check_environment(strict=True)
+    if args.pilot_post_id is not None and (
+        run_mode != "tournament" or args.pilot_post_id < 1
+    ):
+        parser.error("--pilot-post-id requires tournament mode and a positive post ID.")
+    if args.submit_pilot and args.pilot_post_id is None:
+        parser.error("--submit-pilot requires --pilot-post-id.")
+
+    preflight_only = args.pilot_post_id is not None and not args.submit_pilot
+    check_environment(strict=True, require_llm=not preflight_only)
+    client = MetaculusClient()
+    pilot_question = None
+    if args.pilot_post_id is not None:
+        matches = [
+            question
+            for question in client.get_all_open_questions_from_tournament(
+                client.CURRENT_AI_COMPETITION_ID
+            )
+            if question.id_of_post == args.pilot_post_id
+        ]
+        if len(matches) != 1:
+            parser.error("The pilot must match exactly one open seasonal tournament question.")
+        pilot_question = matches[0]
+        # The SDK can set already_forecasted=False when the API omits history.
+        raw_question = pilot_question.api_json.get("question")
+        forecasts = raw_question.get("my_forecasts") if isinstance(raw_question, dict) else None
+        if (
+            pilot_question.already_forecasted is not False
+            or not isinstance(forecasts, dict)
+            or forecasts.get("history") != []
+        ):
+            parser.error("The API must confirm that the bot has no forecasts on this post.")
+        print(f"Matched one unanswered seasonal question for post {args.pilot_post_id}.")
+        if preflight_only:
+            print("Preflight passed. No model calls or submissions.")
+            raise SystemExit(0)
+        if not private_rules_active:
+            parser.error("Enable Xiaowang and provide both rule secrets before submitting the pilot.")
+
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
@@ -848,8 +895,13 @@ if __name__ == "__main__":
     # Dispatch on mode. Each branch produces a list of ForecastReport (or
     # exceptions, since return_exceptions=True) which then flows into the
     # summary printers below.
-    client = MetaculusClient()
-    if run_mode == "tournament":
+    if pilot_question is not None:
+        forecast_reports = [
+            asyncio.run(
+                template_bot.forecast_question(pilot_question, return_exceptions=True)
+            )
+        ]
+    elif run_mode == "tournament":
         seasonal_tournament_reports = asyncio.run(
             template_bot.forecast_on_tournament(
                 client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
