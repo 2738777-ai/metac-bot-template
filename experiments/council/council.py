@@ -183,8 +183,8 @@ def run(args):
         if 剩 is not None and float(剩) < 上限:
             上限 = max(0.0, float(剩) - 0.05)
             print(f"金鑰剩餘不夠，本次上限調成 {上限:.2f} 美元", flush=True)
-    except Exception as e:  # 查不到就照原上限，但記下來
-        print(f"查不到金鑰額度：{type(e).__name__}", flush=True)
+    except Exception as e:  # 法典九：查不到額度就零花費結束（ChatGPT 審查指出：查詢失敗不該照原預算開跑）
+        raise SystemExit(f"查不到金鑰額度（{type(e).__name__}），零花費結束。")
     帳["連續拒絕"] = 0
 
     def 問(k, prompt):

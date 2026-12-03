@@ -104,6 +104,7 @@ class 測試(unittest.TestCase):
         with mock.patch.object(c, "下載", 假下載(記錄=紀錄)):
             c.main(["plan", "--out", str(self.tmp), "--sets", "2026-10-11"])
         with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(c, "下載", 假下載()), \
                 mock.patch.object(c.urllib.request, "urlopen", 假模型):
             c.main(["run", "--out", str(self.tmp), "--max-usd", "1"])
         預測 = json.loads((self.tmp / "predictions.json").read_text())
@@ -122,6 +123,7 @@ class 測試(unittest.TestCase):
         with mock.patch.object(c, "下載", 假下載()):
             c.main(["plan", "--out", str(self.tmp), "--sets", "2026-10-11"])
         with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(c, "下載", 假下載()), \
                 mock.patch.object(c.urllib.request, "urlopen", 假模型):
             c.main(["run", "--out", str(self.tmp)])
         p = self.tmp / "predictions.json"
@@ -133,11 +135,28 @@ class 測試(unittest.TestCase):
         with mock.patch.object(c, "下載", 假下載()):
             c.main(["plan", "--out", str(self.tmp), "--sets", "2026-10-11"])
         with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(c, "下載", 假下載()), \
                 mock.patch.object(c.urllib.request, "urlopen", 假模型):
             c.main(["run", "--out", str(self.tmp), "--max-usd", "0.005"])
         預測 = json.loads((self.tmp / "predictions.json").read_text())
         self.assertEqual(預測["停"], "預算")
         self.assertLessEqual(預測["已花美元"], 0.005 + 1e-9)
+
+
+class 額度查詢失敗測試(unittest.TestCase):
+    def test_查不到額度就零花費(self):
+        tmp = Path(tempfile.mkdtemp()) / "out"
+        with mock.patch.object(c, "下載", 假下載()):
+            c.main(["plan", "--out", str(tmp), "--sets", "2026-10-11"])
+
+        def 壞(url, headers=None, timeout=60):
+            raise c.urllib.error.URLError("down")
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(c, "下載", 壞), \
+                mock.patch.object(c.urllib.request, "urlopen") as u:
+            with self.assertRaises(SystemExit):
+                c.main(["run", "--out", str(tmp)])
+            u.assert_not_called()
 
 
 class 拒絕測試(unittest.TestCase):
