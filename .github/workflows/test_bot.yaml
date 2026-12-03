@@ -4,11 +4,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: qualification-anchor-20261203
+  group: xiaowang-rule-after-exam-20261203
   cancel-in-progress: false
 jobs:
-  qualification_anchor:
-    if: github.ref == 'refs/heads/xiaowang/qualification-anchor-holdout-20261203' && github.run_attempt == 1
+  after_exam:
+    if: github.ref == 'refs/heads/xiaowang/after-exam-20261203' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -18,15 +18,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify candidate and forecast against frozen questions
+      - name: Forecast the open holdout with both prompts
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: |
-          python -m unittest -q test_exam_lens
-          python .github/workflows/qualification-ab.py
+        run: python .github/workflows/after-exam.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qualification-anchor-holdout
-          path: qualification-receipt/
+          name: xiaowang-after-exam-blind
+          path: after-exam-receipt/
           if-no-files-found: warn

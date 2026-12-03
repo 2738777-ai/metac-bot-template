@@ -1,0 +1,84 @@
+{
+  "questions": [
+    {
+      "id": "metaculus:45421",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/45421",
+      "question": "Will at least one additional U.S. state enact a cage-free egg requirement before July 2027?",
+      "criteria": "This question will resolve as **Yes** if, before July 1, 2027, a U.S. state without an existing cage-free law in effect as of September 1, 2026, enacts a new cage-free requirement.\n\nA cage-free requirement is a law or rule that either bans the use of cages for in-state hens or bans the sale of eggs from non-cage-free hens.",
+      "fine_print": "To qualify, a cage-free requirement may be enacted by the state legislature, passed by a ballot measure, or implemented via state administrative action. The requirement need not come into effect before July 1, 2027.\n\nIf a state legislature passes a cage-free requirement, that will suffice for this question to resolve as Yes, regardless of the action or inaction of the state's governor.\n\nStates with cage-free requirement on the books as of September 15, 2026 are Arizona, California, Colorado, Massachusetts, Michigan, Nevada, Oregon, Rhode Island, Utah, and Washington.",
+      "close_at": "2026-12-18T23:00:00Z",
+      "scheduled_resolve_at": "2026-12-31T23:00:00Z"
+    },
+    {
+      "id": "metaculus:44883",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/44883",
+      "question": "Will a Section 301 overcapacity determination result in new US tariffs or trade measures specifically targeting China before 2027?",
+      "criteria": "This question resolves Yes if, before January 1, 2027, a final determination in USTR's Section 301 industrial-overcapacity investigation (initiated March 2026) results in the imposition of new tariffs, duties, import restrictions, or other trade measures that apply to imports from the People's Republic of China.",
+      "fine_print": "To qualify, the determination must specifically name the People's Republic of China, however other countries may be named as well.\n\nIf the the investigation is closed without imposing any qualifying measure, this question will immediately resolve as No.",
+      "close_at": "2026-12-27T23:00:00Z",
+      "scheduled_resolve_at": "2026-12-27T23:00:00Z"
+    },
+    {
+      "id": "metaculus:44364",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/44364",
+      "question": "Will the SEC adopt a final rule permitting optional semiannual reporting before January 1, 2027?",
+      "criteria": "This question will resolve as Yes if the U.S. Securities and Exchange Commission votes to adopt a final rule on or before December 31, 2026, that permits public companies to elect semiannual reporting (via Form 10-S or a similar mechanism) in place of quarterly reporting on Form 10-Q, even if the final rule differs from the May 2026 proposal in scope, thresholds, or effective date, provided the core optional quarterly-versus-semiannual election is preserved.\n\nResolution will be based on official SEC actions as published at sec.gov, including final rule releases, adopting releases, or official Commission meeting records.",
+      "fine_print": "A Commission vote to adopt the final rule is the operative event for resolution, not the rule's effective date or compliance date, which may fall after December 31, 2026. If the SEC adopts a final rule with a narrower scope than originally proposed (for example, limited to certain filer categories such as smaller reporting companies), this still resolves as Yes as long as some class of public companies gains the option to elect semiannual reporting in place of quarterly reporting. Procedural actions short of a final adoption vote, such as a reopened comment period, a supplemental proposing release, or a staff statement, do not trigger a Yes resolution on their own.",
+      "close_at": "2026-12-29T00:48:00Z",
+      "scheduled_resolve_at": "2027-01-02T00:55:00Z"
+    },
+    {
+      "id": "metaculus:28395",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/28395",
+      "question": "Will the World Health Organization prequalify moxidectin before 2027?",
+      "criteria": "This question resolves as **Yes** if, before January 1, 2027, the World Health Organization (WHO) adds moxidectin to its prequalification (PQ) list, according to official WHO announcements or other [credible sources](https://www.metaculus.com/help/faq/#definitions). If this does not occur before that date, this question resolves as **No**.",
+      "fine_print": "Note that this question resolves **Yes** only if moxidectin achieves PQ approval for the treatment of onchocerciasis. If moxidectin achieves PQ approval for another indication, but not onchocerciasis, this question resolves as **No**.\n\nAlthough Medicines Development for Global Health (MDGH) is developing moxidectin for potential WHO PQ, this question resolves regardless of which entity achieves the PQ.",
+      "close_at": "2026-12-30T17:00:00Z",
+      "scheduled_resolve_at": "2027-01-01T17:00:00Z"
+    },
+    {
+      "id": "metaculus:46464",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/46464",
+      "question": "Will Ukraine have de facto control of Dobropillia, Donetsk on December 31, 2026?",
+      "criteria": "This question resolves as **Yes** if, when accessed by Metaculus on December 31, 2026, the Institute for the Study of War (ISW) reports via its [Interactive Map](https://storymaps.arcgis.com/stories/36a7f6a6f5a9448496de641cf64bd375) its assessment that the main administrative services [building](https://www.google.com/maps/place/Tsentr+Nadannya+Administratyvnykh+Posluh/@48.4599113,37.0782893,454m/data=!3m1!1e3!4m6!3m5!1s0x40de52822075f5ad:0xe002f062b3ed9efd!8m2!3d48.4599113!4d37.0808642!16s%2Fg%2F11f3y2j9q9?entry=ttu\\&g_ep=EgoyMDI2MTEwMy4wIKXMDSoASAFQAw%3D%3D) of Dobropillia, found at coordinates 48.45985 N, 37.081 E, is under Ukraine's control.&#x20;",
+      "fine_print": "DETAILED INSTRUCTIONS:\n\n1. Go to the Institute for the Study of War and AEI Critical Threats Project [map page](https://storymaps.arcgis.com/stories/36a7f6a6f5a9448496de641cf64bd375).\n2. Scroll down to the interactive map.\n3. If the search box is not visible, click the 'X' on the top of the legend overlay on the left side of the map to close it.\n4. Paste these coordinates into the search box: 48.45985 N, 37.081 E\n\nIf the location is marked on the map as Russian-controlled on that date, then this question resolves as **No**. Using ISW's map legend conventions as of November 7, 2026, this means \"Assessed Russian Advances\" or \"Assessed Russian Control,\" shaded in solid pink.\n\nFor purposes of this question, territory encompassing that location that is not assessed by ISW as under Russian control according to the map legend counts as being under Ukrainian control. This includes unshaded areas, \"Assessed Russian Infiltration Areas\" and \"Claimed Russian Territory.\"\n\nIf ISW offers new labels or descriptions to indicate Russia's assessed territorial control or assessed advances in the area, those will also apply.\n\nIn the event of issues with the main resolution source such as substantial controversy about its accuracy at the target date, Metaculus may consult other [<u>credible sources</u>](https://www.metaculus.com/faq/#definitions) to resolve the question.",
+      "close_at": "2026-12-30T17:00:00Z",
+      "scheduled_resolve_at": "2026-12-31T00:00:00Z"
+    },
+    {
+      "id": "metaculus:46452",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/46452",
+      "question": "Will criminal or civil immigration charges be brought against Ilhan Omar before 2027?",
+      "criteria": "This question will resolve as **Yes** if, before January 1, 2027, any criminal charge or civil enforcement action relating to her immigration or citizenship is publicly filed against Ilhan Omar by a US government authority in a federal or state court in the United States.",
+      "fine_print": "",
+      "close_at": "2026-12-30T22:00:00Z",
+      "scheduled_resolve_at": "2027-01-01T10:00:00Z"
+    },
+    {
+      "id": "metaculus:44191",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/44191",
+      "question": "Will AI Daily's \"AI Support\" among American adults turn negative before 2027?",
+      "criteria": "This question will resolve to Yes if at least one monthly estimate of \"AI Support\", according to [AI Daily](https://jasonjones.ninja/social-science-dashboard-inator/jjjp-ai-daily-dashboard/ai-support-trend.html), is below zero during 2026.",
+      "fine_print": "The question will resolve on the point estimate alone and not the confidence interval.",
+      "close_at": "2026-12-30T23:00:00Z",
+      "scheduled_resolve_at": "2027-01-01T23:00:00Z"
+    },
+    {
+      "id": "metaculus:45414",
+      "as_of": "2026-12-03T05:09:32+00:00",
+      "url": "https://www.metaculus.com/questions/45414",
+      "question": "Will the Trump administration issue a new binding rule tightening advanced-computing or semiconductor-equipment export controls for China before January 1, 2027?",
+      "criteria": "This question will resolve as Yes if, before 12:01 a.m. Eastern Time on January 1, 2027, the Trump administration formally issues a new binding U.S. federal rule or other legally operative measure that tightens export controls applicable to China on either:\n\n1. advanced-computing chips or AI accelerators, or\n2. semiconductor manufacturing equipment or associated controlled technology.\n\nA qualifying measure must newly impose or broaden a licensing requirement or prohibition, lower a technical threshold so that additional items become controlled, expand the destinations, end users, or uses subject to a restriction, or tighten the applicable license-review policy.\n\nPrimary resolution sources will be the [Bureau of Industry and Security](https://www.bis.gov/news-updates?utm_source=chatgpt.com), the [Federal Register](https://www.federalregister.gov/agencies/industry-and-security-bureau), and the legally operative [Export Administration Regulations](https://www.bis.gov/regulations/ear).",
+      "fine_print": "Proposed rules, speeches, policy announcements, non-binding guidance, enforcement actions, individual license decisions, or threats do not count. [Entity List](https://en.wikipedia.org/wiki/Entity_List) additions alone do not count. Purely technical or procedural corrections do not count.&#x20;\n\nA qualifying measure counts according to when it is formally issued and publicly available, regardless of the effective date.",
+      "close_at": "2026-12-30T23:00:00Z",
+      "scheduled_resolve_at": "2027-01-03T02:59:00Z"
+    }
+  ]
+}
