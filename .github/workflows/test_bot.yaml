@@ -1,30 +1,41 @@
 name: Test Bot
 on:
   workflow_dispatch:
+    inputs:
+      open_book_live:
+        description: 'Run the 8-question open-book A/B (at most US$0.10). Leave unchecked for zero model calls.'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: xiaowang-rule-after-exam-20261203
+  group: xiaowang-open-book-ab-20261203
   cancel-in-progress: false
 jobs:
-  after_exam:
-    if: github.ref == 'refs/heads/xiaowang/after-exam-20261203' && github.run_attempt == 1
+  open_book_ab:
+    if: github.ref == 'refs/heads/xiaowang/open-book-ab-20261203' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Forecast the open holdout with both prompts
+      - name: Verify open questions and forecast within the budget
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: python .github/workflows/after-exam.py
-      - uses: actions/upload-artifact@v4
+          OPEN_BOOK_LIVE: ${{ inputs.open_book_live }}
+        run: |
+          args=()
+          if [[ "$OPEN_BOOK_LIVE" == true ]]; then
+            args+=(--live)
+          fi
+          python .github/workflows/open-book-ab.py "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: xiaowang-after-exam-blind
-          path: after-exam-receipt/
+          name: xiaowang-open-book-ab-receipt
+          path: open-book-ab-receipt/
           if-no-files-found: warn
