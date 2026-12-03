@@ -4,29 +4,192 @@ on:
 permissions:
   contents: read
 jobs:
-  market_audit:
+  contract_recheck:
     if: github.ref == 'refs/heads/xiaowang/market-first-audit-20261203'
     runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: 'f721ac9bacbd153b7165bf1bc2f79393058cd391'
+          path: v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 'b2d4ed695df4813f885210c3e16ec8abcc7db149'
+          path: fixed
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Compare public market data for ten questions
-        run: python -I .github/workflows/market-audit.py
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
-        with:
-          version: '0.13.1'
-      - name: Run original project tests with locked dependencies
+      - name: Compare both revisions using ten public queries and no keys
         run: |
-          uv sync --locked
-          uv run python -m unittest discover -s tests
+          cat > recheck.py <<'PYTHON_RECHECK'
+          """Compare both revisions on the same responses from public market APIs."""
+          from collections import Counter
+          from dataclasses import asdict
+          from datetime import datetime, timezone
+          from functools import lru_cache
+          from importlib import util
+          import json
+          import math
+          import os
+          from pathlib import Path
+          import sys
+          import time
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode, urlsplit
+          from urllib.request import Request, urlopen
+
+          QUESTIONS = {
+              "fed": "Will the Federal Reserve raise the federal funds target range at its December 2026 FOMC meeting?",
+              "eggs": "Will at least one additional U.S. state enact a cage-free egg requirement before July 2027?",
+              "tariffs": "Will a Section 301 overcapacity determination result in new US tariffs or trade measures specifically targeting China before 2027?",
+              "sec": "Will the SEC adopt a final rule permitting optional semiannual reporting before January 1, 2027?",
+              "who": "Will the World Health Organization prequalify moxidectin before 2027?",
+              "support": "Will AI Daily's AI Support among American adults turn negative before 2027?",
+              "avengers": "Will Avengers: Doomsday set the all-time domestic gross opening weekend record?",
+              "sudan": "Will South Sudan hold a national presidential election before January 1, 2027?",
+              "boe": "Will the Bank of England cut its Bank Rate at its December 2026 monetary policy meeting?",
+              "ecb": "Will the ECB raise its deposit facility rate at its December 2026 monetary policy meeting?",
+          }
+          FED_CRITERIA = (
+              "The official statement for the December 8–9, 2026 meeting needs to set the upper bound above 4.00%. "
+              "An unscheduled meeting does not count; postponement beyond December 31 annuls the question. "
+              "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+          )
+          PROVIDERS = ("polymarket", "manifold", "kalshi")
+          ALLOWED = {"gamma-api.polymarket.com", "api.manifold.markets", "api.elections.kalshi.com"}
+          TARGETS = {"KXFEDDECISION-26DEC-H25", "KXFEDDECISION-26DEC-H26"}
+          HTTP = Counter()
+          RATES = []
+
+
+          def load_model(name, directory):
+              spec = util.spec_from_file_location(name, Path(directory) / "xiaowang_market.py")
+              mod = util.module_from_spec(spec)
+              sys.modules[name] = mod
+              spec.loader.exec_module(mod)
+              return mod
+
+
+          @lru_cache(maxsize=512)
+          def get(url, params):
+              host = urlsplit(url).hostname
+              assert host in ALLOWED
+              time.sleep(0.22)
+              request = Request(url + "?" + urlencode(params),
+                                headers={"User-Agent": "xiaowang-market-recheck/1.0", "Accept": "application/json"})
+              try:
+                  with urlopen(request, timeout=12) as response:
+                      assert urlsplit(response.url).hostname in ALLOWED
+                      data = json.load(response)
+                      HTTP[host, "200/json"] += 1
+                      return data
+              except HTTPError as error:
+                  HTTP[host, f"HTTP_{error.code}"] += 1
+              except (URLError, TimeoutError, ValueError) as error:
+                  HTTP[host, type(error).__name__] += 1
+              return None
+
+
+          def get_prices(url, params):
+              data = get(url, tuple(sorted(params.items())))
+              if isinstance(data, dict) and urlsplit(url).hostname == "gamma-api.polymarket.com":
+                  for event in data.get("events") or []:
+                      for market in event.get("markets") or []:
+                          title = market.get("question") or market.get("groupItemTitle") or event.get("title") or ""
+                          try:
+                              outcomes, prices = [json.loads(x) if isinstance(x, str) else x for x in
+                                                  (market.get("outcomes"), market.get("outcomePrices"))]
+                              yes = [i for i, x in enumerate(outcomes or []) if str(x).strip().lower() == "yes"]
+                              if len(yes) == 1 and prices:
+                                  RATES.append((title, "https://polymarket.com/event/" + (event.get("slug") or ""),
+                                                float(prices[yes[0]])))
+                          except (ValueError, IndexError, TypeError):
+                              continue
+              return data
+
+
+          def summarize(pool):
+              return {name: {"count": sum(c.平台 == name for c in pool),
+                             "first_five": [asdict(c) for c in pool if c.平台 == name][:5]}
+                      for name in PROVIDERS}
+
+
+          def main():
+              key_names = ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "METACULUS_TOKEN")
+              assert not any(os.getenv(k) for k in key_names)
+              baseline = load_model("baseline", sys.argv[1])
+              fixed = load_model("fixed", sys.argv[2])
+              for mod in (baseline, fixed):
+                  mod._取 = get_prices
+              rows, totals, checked = [], Counter(), 0
+              found = set()
+              for key, title in QUESTIONS.items():
+                  criteria = FED_CRITERIA if key == "fed" else ""
+                  first, second = [mod.撈候選(title, (), criteria) for mod in (baseline, fixed)]
+                  same_title = {c.標題 for c in first if c.平台 == "kalshi"}
+                  pairs = {}
+                  for c in second:
+                      if c.平台 == "polymarket":
+                          raw = [p for t, u, p in RATES if (t, u) == (c.標題, c.網址)]
+                          if raw:
+                              assert any(math.isclose(c.價, p, abs_tol=1e-10) for p in raw)
+                              checked += 1
+                      if key == "fed" and c.合約代號 in TARGETS:
+                          found.add(c.合約代號)
+                          pairs[c.合約代號] = {"title": c.標題, "price": c.價, "rank_in_kalshi": sum(
+                              prev.平台 == "kalshi" for prev in second[:second.index(c)]) + 1,
+                              "came_from_targeted_event": c.指定會議, "baseline_has_same_title": c.標題 in same_title,
+                              "url": c.網址}
+                  for c in second:
+                      totals[c.平台] += 1
+                  row = {"id": key, "question": title, "v4": summarize(first), "fixed": summarize(second)}
+                  if key == "fed":
+                      row["fed_contracts"] = pairs
+                  rows.append(row)
+                  print("RECHECK_ROW " + json.dumps(row, ensure_ascii=False), flush=True)
+              out = Path("market-contract-receipt")
+              out.mkdir()
+              targets = get("https://api.elections.kalshi.com/trade-api/v2/events/KXFEDDECISION-26DEC",
+                            (("with_nested_markets", "true"),))
+              target_event = (targets or {}).get("event") or {}
+              available_markets = target_event.get("markets") or (targets or {}).get("markets") or []
+              target_details = [
+                  {k: m.get(k) for k in ["ticker", "yes_sub_title", "yes_bid_dollars", "yes_ask_dollars",
+                                        "status", "rules_primary", "rules_secondary"]}
+                  for m in available_markets if m.get("ticker") in TARGETS
+              ]
+              evidence = {
+                  "collected_at": datetime.now(timezone.utc).isoformat(), "model_calls": 0, "forecast_posts": 0,
+                  "model_query_expansion": "disabled for both revisions",
+                  "fed_verified_tickers": sorted(found), "fed_official_quotes": target_details,
+                  "polymarket_yes_comparisons": checked, "requests": {f"{host}/{code}": n for (host, code), n in HTTP.items()},
+                  "rows": rows,
+              }
+              (out / "recheck.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
+              print("RECHECK_TOTAL " + json.dumps({k: v for k, v in evidence.items() if k != "rows"}, ensure_ascii=False), flush=True)
+              return 0 if found == TARGETS and all(totals[name] for name in PROVIDERS) else 2
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PYTHON_RECHECK
+          python -I recheck.py v4 fixed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: xiaowang-market-audit
-          path: market-audit-receipt/
+          name: xiaowang-market-contract-receipt
+          path: market-contract-receipt/
           if-no-files-found: warn
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        if: always()
+        with:
+          version: '0.13.1'
+      - name: Run locked project tests on the repaired revision
+        if: always()
+        working-directory: fixed
+        run: |
+          uv sync --locked
+          uv run python -m unittest discover -s tests
