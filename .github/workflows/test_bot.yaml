@@ -1,81 +1,27 @@
 name: Test Bot
-
 on:
   workflow_dispatch:
-    inputs:
-      test_post_id:
-        description: 'Single post ID; leave blank to list unanswered IDs in a competition'
-        required: false
-        type: string
-      test_question_id:
-        description: 'Optional child question ID for a grouped post'
-        required: false
-        type: string
-      area:
-        description: 'Select a preflight area to check one real tournament post without model calls'
-        type: choice
-        default: seasonal-preflight
-        options:
-          - seasonal-preflight
-          - minibench-preflight
-          - market-pulse-preflight
-          - bot-testing-area
-
-# Add concurrency group to prevent parallel runs
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
-
-
-# Daily job to run the simple forecast bot
+permissions:
+  contents: read
 jobs:
-  forecast_job:
-    runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
-    steps: # sets up the steps that will be run in order
-      # setup repository with all necessary dependencies - keep as is
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（釘死版本，防供應鏈攻擊）
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+  market_audit:
+    if: github.ref == 'refs/heads/xiaowang/market-first-audit-20261203'
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          python-version: "3.11"
-      - name: Install uv
-        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          version: "0.13.1"
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run bot
-        run: |
-          case "$TEST_AREA" in
-            seasonal-preflight|minibench-preflight|market-pulse-preflight)
-              args=(--mode tournament --pilot-project "${TEST_AREA%-preflight}")
-              if [[ -z "$TEST_POST_ID" ]]; then
-                args+=(--list-open)
-              else
-                args+=(--pilot-post-id="$TEST_POST_ID")
-              fi
-              if [[ -n "$TEST_QUESTION_ID" ]]; then
-                args+=(--pilot-question-id="$TEST_QUESTION_ID")
-              fi
-              uv run python main.py "${args[@]}"
-              ;;
-            bot-testing-area) uv run python main.py --mode test_questions --test-post-id="$TEST_POST_ID" ;;
-            *) exit 2 ;;
-          esac
-        # this reads the environment variables from the github repository.
-        # Store under Settings --> Secrets and variables --> Actions
-        env:
-          TEST_POST_ID: ${{ inputs.test_post_id }}
-          TEST_QUESTION_ID: ${{ inputs.test_question_id }}
-          TEST_AREA: ${{ inputs.area }}
-          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
-          XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
-          XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}
-          XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
-          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
-          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
-          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+          python-version: '3.12'
+      - name: Run original market adapter unit tests
+        run: python -I tests/test_market_first.py
+      - name: Compare public market data for ten questions
+        run: python -I .github/workflows/market-audit.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: xiaowang-market-audit
+          path: market-audit-receipt/
+          if-no-files-found: warn
