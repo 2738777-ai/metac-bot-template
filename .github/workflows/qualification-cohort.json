@@ -1,0 +1,132 @@
+{
+  "questions": [
+    {
+      "id": "metaculus:44553",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/44553",
+      "question": "Will Nigeria's inflation rate fall below 15% during 2026?",
+      "criteria": "This question will resolve as Yes if Nigeria's official headline year-over-year inflation rate, as published by the National Bureau of Statistics (NBS), is less than 15.0% in any monthly release during 2026.",
+      "close_at": "2026-12-31T23:00:00+00:00"
+    },
+    {
+      "id": "metaculus:42517",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/42517",
+      "question": "Will the United States lose its measles elimination status before 2027?",
+      "criteria": "This question will resolve as **Yes** if, before January 1, 2027, the Pan American Health Organization states that the United States has lost measles elimination status.",
+      "close_at": "2027-01-01T00:00:00+00:00"
+    },
+    {
+      "id": "metaculus:38166",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/38166",
+      "question": "Will presidential impoundment authority be expanded by the Supreme Court or by law before November 3, 2026?",
+      "criteria": "This question will resolve as **Yes** if, before November 3, 2026, limitations on presidential impoundment authority (as first set out in the Impoundment Control Act of 1974 and as of its state on January 20, 2025) have been legally rescinded or modified in whole or in part so as to reduce those limitations. For the purposes of this question, at least one of the following must occur to count as impoundment authority having been \"legally rescinded or modified\", and must have the effect of granting the President of the United States greater impoundment authority:\n\n* The US Supreme Court issues a decision on the merits of presidential impoundment authority\n* The US Supreme Court declines to hear the merits of an impoundment authority case, letting a lower court ruling stand, and Metaculus assesses that the Supreme Court has issued the final judgment on the subject\n* A bill is enacted",
+      "close_at": "2026-11-02T23:00:00+00:00"
+    },
+    {
+      "id": "metaculus:38209",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/38209",
+      "question": "Will the DOJ officially remove the requirement for U.S. attorneys to consult with the Public Integrity Section before prosecuting lawmakers before November 4, 2026?",
+      "criteria": "This question will resolve as **Yes** if, before November 4, 2026 ET, the U.S. Department of Justice officially rescinds, removes, or otherwise eliminates the current requirement that U.S. attorneys must consult with or seek approval from the Public Integrity Section (PIN) before initiating prosecutions of federal, state, or local lawmakers.\n\nThis question will resolve based on [credible sources](https://www.metaculus.com/faq/#definitions) or an official DOJ policy announcement, memorandum, or revision to internal guidelines (such as updates to the Justice Manual) explicitly stating that this consultation requirement has been removed.",
+      "close_at": "2026-11-04T01:00:00+00:00"
+    },
+    {
+      "id": "metaculus:39711",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/39711",
+      "question": "Will Lisa Cook cease to be a member of the Federal Reserve Board of Governors before November 3, 2026?",
+      "criteria": "This question will resolve as **Yes** if Lisa Cook ceases to be as a member of the Federal Reserve Board of Governors at any time before November 3, 2026 EST, according to [credible sources](https://www.metaculus.com/faq/#definitions).",
+      "close_at": "2026-11-03T01:00:00+00:00"
+    },
+    {
+      "id": "metaculus:37137",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/37137",
+      "question": "Will federal legislation be passed before the 2026 midterm elections offering immunity to banks providing financial services to legal marijuana businesses?",
+      "criteria": "This question resolves as **Yes** if, before November 3, 2026, legislation is passed by the United States Congress which prohibits federal banking regulators from taking adverse action against a bank solely because of the bank providing financial services to state-sanctioned marijuana businesses that are in compliance with the laws of their respective states.",
+      "close_at": "2026-11-03T04:00:00+00:00"
+    },
+    {
+      "id": "metaculus:6462",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/6462",
+      "question": "Will the use of whips be banned on or before the 2026 Melbourne Cup thoroughbred horse race?",
+      "criteria": "This question will resolve as **Yes** if the use of the whip is banned for any Melbourne Cup between January 1, 2021 to January 1, 2027, even if the ban is rescinded in any future Melbourne Cup.",
+      "close_at": "2026-11-08T13:00:00+00:00"
+    },
+    {
+      "id": "metaculus:39127",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/39127",
+      "question": "Will computer science and engineering see a greater percentage decrease (or smaller increase) in the number of enrolled international students in Trump's first year compared to other fields?",
+      "criteria": "This question resolves as **Yes** if, comparing the 2025-26 academic year with the 2024-25 academic year, the number of international students studying in the US and majoring in Engineering or Math and Computer Science has a year-over-year percentage change that is less than that of all the other fields, according to the [annual release](https://opendoorsdata.org/annual-release/international-students/) by the Institute of International Education.&#x20;",
+      "close_at": "2026-11-01T03:00:00+00:00"
+    },
+    {
+      "id": "metaculus:39128",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/39128",
+      "question": "Will international enrolled graduate students in the US see a greater percentage decrease (or smaller increase) in Trump's first year compared to undergraduates?",
+      "criteria": "This question resolves as **Yes** if, comparing the 2025-26 academic year with the 2024-25 academic year, the number of international graduate students studying in the US has a year-over-year percentage change that is less than that of international undergraduate students, according to the [annual release](https://opendoorsdata.org/annual-release/international-students/) by the Institute of International Education.",
+      "close_at": "2026-11-01T03:00:00+00:00"
+    },
+    {
+      "id": "metaculus:40238",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/40238",
+      "question": "Will the U.S. Department of Commerce complete a new census before the 2026 midterms?",
+      "criteria": "This question will resolve as Yes if, before November 3, 2026, the U.S. Census Bureau completes a new census.\n\nA census will be deemed \"completed\" when the Census Bureau announces the end of field operations and releases state population counts usable for funding formulas or (if authorized) redistricting.",
+      "close_at": "2026-11-02T08:00:00+00:00"
+    },
+    {
+      "id": "metaculus:41678",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/41678",
+      "question": "Will Mary Peltola win the 2026 US Senate election in Alaska?",
+      "criteria": "This question will resolve as **Yes** if Mary Peltola wins the 2026 United States Senate election in Alaska per certified results by state election officials.",
+      "close_at": "2026-11-03T15:00:00+00:00"
+    },
+    {
+      "id": "metaculus:45426",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/45426",
+      "question": "Will any US federal or state government entity sue OpenAI over the July 2026 Hugging Face incident before July 2027?",
+      "criteria": "This question will resolve as **Yes** if, before July 1, 2027, the US government or the attorney general of any US state files, joins as a plaintiff, or amends a lawsuit against OpenAI in a state or US federal court, and at least one of the lawsuit's claims or requested remedies is based on the [2026 OpenAI agent cyberattacks](https://en.wikipedia.org/wiki/2026_OpenAI_agent_cyberattacks).",
+      "close_at": "2027-06-30T16:00:00+00:00"
+    },
+    {
+      "id": "metaculus:42827",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/42827",
+      "question": "Will all of these New England comic con events be held during 2026?",
+      "criteria": "This question will resolve as Yes if all of the following events are held during 2026:\n\n* Rhode Island Comic Con (RICC)\n* FAN EXPO Boston\n* Rhode Island Anime Con (RIAC)",
+      "close_at": "2026-11-06T00:00:00+00:00"
+    },
+    {
+      "id": "metaculus:43609",
+      "as_of": "2026-10-11",
+      "url": "https://www.metaculus.com/questions/43609",
+      "question": "Will Donald Trump declare a national emergency related to election integrity before November 3, 2026?",
+      "criteria": "This question will resolve as Yes if, before November 3, 2026, President Donald Trump issues an executive order or proclamation that declares a national emergency relating to the integrity of U.S. elections.",
+      "close_at": "2026-11-01T04:00:00+00:00"
+    },
+    {
+      "id": "metaculus:45876",
+      "as_of": "2026-11-08",
+      "url": "https://www.metaculus.com/questions/45876",
+      "question": "Will Donald Trump and Vladimir Putin meet in person before December 1, 2026?",
+      "criteria": "This question resolves as **Yes** if Donald Trump and Vladimir Putin meet in person before December 1, 2026.",
+      "close_at": "2026-11-30T22:00:00+00:00"
+    },
+    {
+      "id": "metaculus:46325",
+      "as_of": "2026-11-22",
+      "url": "https://www.metaculus.com/questions/46325",
+      "question": "Will the U.S. and Iran return to war before December 2026?",
+      "criteria": "This question will resolve as Yes if, after November 2, 2026 and before December 1, 2026, the United States military carries out a lethal kinetic strike against the mainland territory of Iran, according to [credible sources](https://www.metaculus.com/faq/#definitions).",
+      "close_at": "2026-11-30T17:00:00+00:00"
+    }
+  ]
+}
