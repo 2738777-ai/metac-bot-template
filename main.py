@@ -388,7 +388,7 @@ class FallTemplateBot2026(ForecastBot):
             close = getattr(question, "close_time", None)
             market_p, why = await xm.挑選(
                 question.question_text,
-                question.resolution_criteria or "",
+                criteria,
                 close.strftime("%Y-%m-%d") if close else "",
                 pool,
                 parser_llm.invoke,
