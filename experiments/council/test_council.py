@@ -43,10 +43,12 @@ class 假回應(io.BytesIO):
         return False
 
 
-def 假下載(上架日差=0, 記錄=None):
+def 假下載(上架日差=0, 記錄=None, 剩=None):
     def f(url, headers=None, timeout=60):
         if 記錄 is not None:
             記錄.append(url)
+        if url.endswith("/key"):
+            return json.dumps({"data": {"limit": 1.0, "usage": 0.9, "limit_remaining": 剩}}).encode()
         if "models" in url:
             return json.dumps(假清單(上架日差)).encode()
         if "question_sets" in url:
@@ -136,6 +138,54 @@ class 測試(unittest.TestCase):
         預測 = json.loads((self.tmp / "predictions.json").read_text())
         self.assertEqual(預測["停"], "預算")
         self.assertLessEqual(預測["已花美元"], 0.005 + 1e-9)
+
+
+class 拒絕測試(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()) / "out"
+        with mock.patch.object(c, "下載", 假下載()):
+            c.main(["plan", "--out", str(self.tmp), "--sets", "2026-10-11"])
+
+    def test_連續被拒絕就停並記下原因(self):
+        次數 = []
+
+        def 拒絕(req, timeout=120):
+            次數.append(1)
+            raise c.urllib.error.HTTPError(req.full_url, 403, "Forbidden", {},
+                                           io.BytesIO(b'{"error":{"message":"Key limit exceeded"}}'))
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(c, "下載", 假下載()), \
+                mock.patch.object(c.urllib.request, "urlopen", 拒絕):
+            c.main(["run", "--out", str(self.tmp)])
+        預測 = json.loads((self.tmp / "predictions.json").read_text())
+        self.assertIn("Key limit exceeded", 預測["停"])
+        self.assertLessEqual(len(次數), c.連續拒絕上限 + 6)   # 最多多打一輪並行中的請求
+
+    def test_金鑰剩不多就自動調低上限(self):
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(c, "下載", 假下載(剩=0.06)), \
+                mock.patch.object(c.urllib.request, "urlopen", 假模型):
+            c.main(["run", "--out", str(self.tmp), "--max-usd", "3"])
+        預測 = json.loads((self.tmp / "predictions.json").read_text())
+        self.assertLessEqual(預測["已花美元"], 0.0100001)
+        self.assertEqual(預測["停"], "預算")
+
+    def test_缺票的題不進主表(self):
+        def 半壞(req, timeout=120):
+            body = json.loads(req.data)
+            if body["model"].startswith("deepseek") and "A happen" in body["messages"][0]["content"]:
+                return 假回應(json.dumps(dict(model=body["model"], choices=[dict(message=dict(content="..."),
+                              finish_reason="length")], usage=dict(cost=0.001))).encode())
+            return 假模型(req, timeout)
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(c, "下載", 假下載()), \
+                mock.patch.object(c.urllib.request, "urlopen", 半壞):
+            c.main(["run", "--out", str(self.tmp)])
+        with mock.patch.object(c, "下載", 假下載()):
+            c.main(["score", "--out", str(self.tmp)])
+        逐題 = json.loads((self.tmp / "scored.json").read_text())
+        self.assertEqual([r["key"].split(":")[-1] for r in 逐題], ["b2"])
+        self.assertIn("可計分 1 題", (self.tmp / "report.md").read_text())
 
 
 if __name__ == "__main__":

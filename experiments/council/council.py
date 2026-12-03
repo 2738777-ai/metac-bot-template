@@ -40,6 +40,8 @@ from pathlib import Path
     "謀士團：三家各問一次": [("強", 0), ("谷歌", 0), ("深度求索", 0)],
 }
 輸出上限 = 1500
+推理模型輸出上限 = 2500   # 推理模型先想再答，1500 會被想光（DeepSeek 上次 62 次沒交卷）
+連續拒絕上限 = 5        # 連續被拒絕 5 次就停（上次 403 打了 1,190 次）
 溫度 = 0.3
 夾值 = (0.01, 0.99)
 基準率 = {"metaculus": 0.30, "manifold": 0.34, "kalshi": 0.48, "polymarket": 0.25}  # 1,222 題考前舊題
@@ -167,13 +169,27 @@ def run(args):
     鎖 = threading.Lock()
     帳 = dict(已花=0.0, 預留=0.0, 停=None)
 
+    上限詞元 = lambda k: 輸出上限 if k == "對照" else 推理模型輸出上限
+
     def 最壞(k, prompt):
         m = 計畫["模型"][k]
-        return (len(prompt.encode()) / 2) * m["輸入"] + 輸出上限 * m["輸出"]
+        return (len(prompt.encode()) / 2) * m["輸入"] + 上限詞元(k) * m["輸出"]
+
+    # 開跑前先問金鑰還剩多少額度（不花錢）；不夠就把上限調低，免得半路被拒絕
+    try:
+        k資 = json.loads(下載("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + key}))["data"]
+        剩 = k資.get("limit_remaining")
+        print(f"金鑰額度：上限 {k資.get('limit')}，已用 {k資.get('usage')}，剩 {剩}", flush=True)
+        if 剩 is not None and float(剩) < 上限:
+            上限 = max(0.0, float(剩) - 0.05)
+            print(f"金鑰剩餘不夠，本次上限調成 {上限:.2f} 美元", flush=True)
+    except Exception as e:  # 查不到就照原上限，但記下來
+        print(f"查不到金鑰額度：{type(e).__name__}", flush=True)
+    帳["連續拒絕"] = 0
 
     def 問(k, prompt):
         m = 計畫["模型"][k]
-        body = dict(model=m["id"], messages=[dict(role="user", content=prompt)], max_tokens=輸出上限,
+        body = dict(model=m["id"], messages=[dict(role="user", content=prompt)], max_tokens=上限詞元(k),
                     temperature=溫度, usage=dict(include=True))
         if k != "對照":
             body["reasoning"] = dict(effort="low")
@@ -188,7 +204,11 @@ def run(args):
                 break
             except urllib.error.HTTPError as e:
                 if 次 == 1 or e.code not in (429, 500, 502, 503, 504):
-                    return dict(p=None, 花=0.0, 錯=f"HTTP_{e.code}")
+                    try:
+                        原因 = e.read()[:300].decode("utf-8", "replace")
+                    except Exception:
+                        原因 = ""
+                    return dict(p=None, 花=0.0, 錯=f"HTTP_{e.code}", 原因=原因)
                 time.sleep(20)
             except (urllib.error.URLError, TimeoutError, ValueError):
                 if 次 == 1:
@@ -202,6 +222,7 @@ def run(args):
             花 = (u.get("prompt_tokens", 0) * m["輸入"] + u.get("completion_tokens", 0) * m["輸出"])
         p = 讀機率(text)
         return dict(p=p, 花=float(花), 錯=None if p is not None else "格式", 回應指紋=雜湊(text.encode()),
+                    結束原因=(data.get("choices") or [{}])[0].get("finish_reason"),
                     回傳模型=data.get("model"), 輸出詞元=u.get("completion_tokens"))
 
     def 做一題(q):
@@ -217,7 +238,15 @@ def run(args):
             with 鎖:
                 帳["預留"] -= b
                 帳["已花"] += r["花"]
+                if r["錯"] in ("HTTP_401", "HTTP_402", "HTTP_403"):
+                    帳["連續拒絕"] += 1
+                    if 帳["連續拒絕"] >= 連續拒絕上限:
+                        帳["停"] = f"被拒絕 {r['錯']}：{r.get('原因','')[:200]}"
+                else:
+                    帳["連續拒絕"] = 0
             結果[f"{k}#{i}"] = r
+            if 帳["停"]:
+                return None
         return dict(key=q["key"], 結果=結果)
 
     列 = []
@@ -263,10 +292,15 @@ def score(args):
         方法[g + "（公式：對數平均）"] = (g, "對數")
     分 = {k: [] for k in list(方法) + ["單兵：" + k for k in 計畫["模型"]] + ["每題猜基準率", "照抄市場價（參考）"]}
     逐題 = []
+    齊票數 = 0
     for row in 預測["列"]:
         k = row["key"]
         if k not in 答:
             continue
+        # 法典八：主表只算每一組三票都有效的題；缺票不再補 0.5（上次補分把結果淹掉了）
+        if any(row["結果"].get(f"{a}#{i}", {}).get("p") is None for v in 計畫["組別"].values() for a, i in v):
+            continue
+        齊票數 += 1
         y = 答[k]
         q = 題表[k]
         r = row["結果"]
@@ -285,9 +319,9 @@ def score(args):
         逐題.append(dict(key=k, 答=y, **{n: p for n, p in 項.items()}))
     n = len(逐題)
     lines = [f"# 謀士團實驗結果", "",
-             f"- 完成 {預測['完成']} 題，有答案可計分 {n} 題；花費 {預測['已花美元']} 美元（上限 {預測['上限美元']}）；停止原因：{預測['停']}",
+             f"- 完成 {預測['完成']} 題，三組都齊票、可計分 {n} 題；花費 {預測['已花美元']} 美元（上限 {預測['上限美元']}）；停止原因：{預測['停']}",
              f"- 預測封存指紋：{(out / 'seal.txt').read_text().strip()[:16]}（先封存，後讀答案）", "",
-             "| 方法 | 誤差（越低越好，交卷失敗算 0.5） |", "|---|---|"]
+             "| 方法 | 誤差（越低越好，只算齊票題） |", "|---|---|"]
     for 名, v in sorted(分.items(), key=lambda kv: st.mean(kv[1]) if kv[1] else 9):
         if v:
             lines.append(f"| {名} | {st.mean(v):.4f} |")
@@ -309,7 +343,8 @@ def score(args):
         for kk, r in row["結果"].items():
             if r.get("錯"):
                 失敗[kk.split("#")[0]] = 失敗.get(kk.split("#")[0], 0) + 1
-    lines += ["", f"- 交卷失敗次數：{失敗 or '無'}"]
+    原因 = sorted({r.get("錯") + "：" + (r.get("原因") or "")[:120] for row in 預測["列"] for r in row["結果"].values() if (r.get("錯") or "").startswith("HTTP")})
+    lines += ["", f"- 交卷失敗次數：{失敗 or '無'}", f"- 被拒絕原因：{原因[:5] or '無'}"]
     (out / "report.md").write_text("\n".join(lines) + "\n")
     寫(out / "scored.json", 逐題)
     print("\n".join(lines))
