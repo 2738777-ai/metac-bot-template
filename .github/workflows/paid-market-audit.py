@@ -8,6 +8,8 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 import os
+import re
+import unicodedata
 from pathlib import Path
 import sys
 import time
@@ -138,6 +140,12 @@ def sample(pool):
     return groups, [c for p in PROVIDERS for c in groups[p][:5]]
 
 
+def normalized_title(title):
+    text = unicodedata.normalize("NFKC", title or "")
+    text = re.sub(r'["“”‘’]', '', text)
+    return " ".join(text.split()).casefold()
+
+
 def get_rule(ident, post, title):
     if post is None:
         return SYNTHETIC[ident], "", "synthetic"
@@ -145,8 +153,9 @@ def get_rule(ident, post, title):
     q = (raw or {}).get("question") or {}
     if q.get("status") != "open" or q.get("type") != "binary" or q.get("resolution") not in (None, ""):
         raise RuntimeError(f"{ident}: public Metaculus question not verified open")
-    if (q.get("title") or (raw or {}).get("title")) != title or not q.get("resolution_criteria"):
-        raise RuntimeError(f"{ident}: title or rules changed")
+    live_title = q.get("title") or (raw or {}).get("title") or ""
+    if normalized_title(live_title) != normalized_title(title) or not q.get("resolution_criteria"):
+        raise RuntimeError(f"{ident}: substantive title change or missing rules, got {live_title!r}")
     criteria = q["resolution_criteria"] + "\n" + (q.get("fine_print") or "")
     close = str(q.get("actual_close_time") or q.get("scheduled_close_time") or "")[:10]
     return criteria, close, "metaculus"
