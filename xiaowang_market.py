@@ -26,8 +26,8 @@ from typing import Awaitable, Callable
     "manifold": "https://api.manifold.markets/v0/search-markets",
     "kalshi": "https://api.elections.kalshi.com/trade-api/v2/events",
 }
-每次搜尋筆數 = 10
-候選上限 = 30            # 交給模型挑的候選最多幾個
+每次搜尋筆數 = 20
+候選上限 = 120           # v4：照參考車放寬，讓模型從大池子裡挑（一題約多花 0.001 美元）
 Kalshi最多頁數 = 80      # 一頁 200 個事件；整個目錄約 1.5 萬個
 分歧上限 = 0.15          # 選中的市場彼此差超過 15 個百分點，不照抄
 買賣價差上限 = 0.20      # Kalshi 買賣價差太大，中間價不算數
@@ -59,7 +59,7 @@ meeting its their his her""".split())   # v3：月份和年份留著，它們是
 ]
 月份 = ["january", "february", "march", "april", "may", "june", "july", "august",
        "september", "october", "november", "december"]
-每家名額 = {"kalshi": 12, "polymarket": 12, "manifold": 6}   # v3：輪流分配，避免一家佔滿 30 格
+每家名額 = {"kalshi": 50, "polymarket": 45, "manifold": 25}   # 先照名額分，避免一家佔滿
 
 
 @dataclass(frozen=True)
@@ -111,10 +111,57 @@ def 關鍵字(題目: str, 上限: int = 6) -> list[str]:
     return out[:上限]
 
 
-def 搜尋詞(題目: str) -> list[str]:
-    k = 關鍵字(題目, 8)
-    詞 = [" ".join(k[:3]), " ".join(k[:2]), " ".join(k[:5])]
-    return [q for i, q in enumerate(詞) if q and q not in 詞[:i]]
+def 有日期(w: str) -> bool:
+    return w in 月份 or bool(re.fullmatch(r"\d+", w))
+
+
+def 搜尋詞(題目: str, 額外詞: tuple[str, ...] = ()) -> list[str]:
+    """給 Polymarket、Manifold 用的搜尋詞。v4：去掉月份和數字——Manifold 是「每個字都要符合」，
+    多一個日期字就整批歸零（參考車實測）。日期只留給 Kalshi 打分用。"""
+    k = [w for w in 關鍵字(題目, 10) if not 有日期(w)]
+    詞 = [" ".join(k[:3]), " ".join(k[:2])] + [e for e in 額外詞 if e]
+    return [q for i, q in enumerate(詞) if q and q not in 詞[:i]][:8]
+
+
+查詢詞提示 = (
+    "You write search queries to find prediction markets related to a forecasting question.\n"
+    "Recall matters: a market on the same subject with a different date or threshold is a wanted hit.\n"
+    "Do not repeat the question's own words. Give vocabulary a word match could never reach: other names "
+    "for the quantity, the agency or index that publishes it, tickers, trader slang.\n"
+    "Return JSON with two keys: \"synonyms\" (up to 8 short strings) and \"framings\" (2-3 phrasings of at most 4 words).\n"
+    "No dates, years or standalone numbers anywhere; digits inside a name like \"S&P 500\" or \"U-3\" are fine.\n"
+    "Question: {題}\nResolution criteria: {判}\nReturn ONLY the JSON object."
+)
+
+
+def 讀查詢詞(回覆: str) -> tuple[str, ...]:
+    m = re.search(r"\{.*\}", 回覆 or "", re.S)
+    if not m:
+        return ()
+    try:
+        d = json.loads(m.group(0))
+    except ValueError:
+        return ()
+    out = []
+    for key in ("framings", "synonyms"):
+        for x in d.get(key) or [] if isinstance(d, dict) else []:
+            if not isinstance(x, str):
+                continue
+            x = x.strip()[:40]
+            # 帶日期的整條丟掉（不要剪成殘句，殘句會亂配）
+            if not x or re.search(r"\b(19|20)\d{2}\b", x) or re.fullmatch(r"[\d\s.%-]+", x) \
+                    or any(re.search(r"\b" + m_ + r"\b", x.lower()) for m_ in 月份 + [m[:3] for m in 月份] + ["sept"]):
+                continue
+            if x not in out:
+                out.append(x)
+    return tuple(out[:10])
+
+
+async def 想查詢詞(題目: str, 判定: str, ask: Callable[[str], Awaitable[str]]) -> tuple[str, ...]:
+    try:
+        return 讀查詢詞(await ask(查詢詞提示.replace("{題}", 題目 or "").replace("{判}", (判定 or "")[:800])))
+    except Exception:
+        return ()
 
 
 def 相似分(標題: str, 題目詞: list[str]) -> int:
@@ -209,12 +256,26 @@ def kalshi價(m: dict) -> float | None:
     return None                               # v3：沒有合格的雙邊報價就不算價格，不退回末筆成交價
 
 
-def kalshi候選(題目: str) -> list[候選]:
-    k = 關鍵字(題目, 10)
-    if not k:
+def 網域(url: str) -> str:
+    h = (urllib.parse.urlparse(url).hostname or "").lower()
+    h = h[4:] if h.startswith("www.") else h
+    parts = h.split(".")
+    return ".".join(parts[-3:]) if len(parts) > 2 and parts[-2] in ("co", "com", "gov", "org", "ac") else ".".join(parts[-2:])
+
+
+def kalshi候選(題目: str, 額外詞: tuple[str, ...] = (), 判定: str = "") -> list[候選]:
+    k = 關鍵字(題目, 10) + [w.lower() for e in 額外詞 for w in e.split() if len(w) > 2 and w.lower() not in 停用字]
+    k = list(dict.fromkeys(k))
+    題目網域 = {網域(u) for u in re.findall(r"https?://[^\s)\]>\"']+", 判定 or "")} - {"metaculus.com", ""}
+    if not k and not 題目網域:
         return []
     打分 = []
     for ev in kalshi目錄():
+        # v4：判定來源比對——題目指定的官方網站，和 Kalshi 事件的結算來源是同一個網域，直接排最前面
+        來源 = {網域(str(x.get("url") or "")) for x in ev.get("settlement_sources") or [] if isinstance(x, dict)}
+        if 題目網域 & 來源:
+            打分.append((100, ev))
+            continue
         文 = " ".join([str(ev.get(f) or "") for f in ("title", "sub_title", "event_ticker", "series_ticker")]
                      + [str(m.get("yes_sub_title") or "") for m in ev.get("markets") or [] if isinstance(m, dict)])
         分 = 相似分(文, k)
@@ -222,7 +283,7 @@ def kalshi候選(題目: str) -> list[候選]:
             打分.append((分, ev))
     打分.sort(key=lambda t: -t[0])
     out = []
-    for _, ev in 打分[:12]:
+    for _, ev in 打分[:30]:
         series, et = str(ev.get("series_ticker") or "").lower(), str(ev.get("event_ticker") or "").lower()
         for m in ev.get("markets") or []:
             標題 = f"{ev.get('title','')} — {m.get('yes_sub_title') or m.get('ticker','')}"
@@ -231,12 +292,12 @@ def kalshi候選(題目: str) -> list[候選]:
     return out
 
 
-def 撈候選(題目: str) -> list[候選]:
-    分家: dict[str, list[候選]] = {"kalshi": kalshi候選(題目), "polymarket": [], "manifold": []}
-    for q in 搜尋詞(題目):
+def 撈候選(題目: str, 額外詞: tuple[str, ...] = (), 判定: str = "") -> list[候選]:
+    分家: dict[str, list[候選]] = {"kalshi": kalshi候選(題目, 額外詞, 判定), "polymarket": [], "manifold": []}
+    for q in 搜尋詞(題目, 額外詞):
         分家["polymarket"] += polymarket候選(q)
         分家["manifold"] += manifold候選(q)
-    詞 = 關鍵字(題目, 10)
+    詞 = 關鍵字(題目, 10) + [w.lower() for e in 額外詞 for w in e.split()]
     每家: dict[str, list[候選]] = {}
     for 家, 列 in 分家.items():
         見, 乾淨 = set(), []

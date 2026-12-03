@@ -381,14 +381,17 @@ class FallTemplateBot2026(ForecastBot):
             return prediction
         # 市場優先（XIAOWANG_MARKET_FIRST=1 才會動）：價格只來自官方接口，模型只負責挑「同一件事」
         try:
-            pool = await asyncio.to_thread(xm.撈候選, question.question_text)
+            criteria = (question.resolution_criteria or "") + "\n" + (question.fine_print or "")
+            parser_llm = self.get_llm("parser", "llm")
+            extra = await xm.想查詢詞(question.question_text, criteria, parser_llm.invoke)
+            pool = await asyncio.to_thread(xm.撈候選, question.question_text, extra, criteria)
             close = getattr(question, "close_time", None)
             market_p, why = await xm.挑選(
                 question.question_text,
                 question.resolution_criteria or "",
                 close.strftime("%Y-%m-%d") if close else "",
                 pool,
-                self.get_llm("parser", "llm").invoke,
+                parser_llm.invoke,
             )
         except Exception as error:  # 市場這一步壞掉，絕不影響原本的交卷
             market_p, why = None, f"市場檢查出錯（{type(error).__name__}）"

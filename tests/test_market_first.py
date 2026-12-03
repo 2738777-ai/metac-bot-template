@@ -113,7 +113,7 @@ class v3修正測試(unittest.TestCase):
         with patch.object(xm, "_取", 取):
             xm._kalshi目錄 = None
             池 = xm.撈候選(題)
-        self.assertEqual(len(池), xm.候選上限)
+        self.assertLessEqual(len(池), xm.候選上限)
         self.assertTrue(any(c.平台 == "kalshi" for c in 池))
         self.assertTrue(any(c.平台 == "manifold" for c in 池))
 
@@ -131,6 +131,38 @@ class v3修正測試(unittest.TestCase):
         池 = [xm.候選("kalshi", "A", 0.70, "", "u"), xm.候選("kalshi", "B", 0.60, "", "u")]
         p, _ = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
         self.assertIsNone(p)
+
+
+class v4參考車做法測試(unittest.TestCase):
+    def setUp(self):
+        xm._kalshi目錄 = None
+
+    def test_給Manifold和Polymarket的搜尋詞不含日期(self):
+        for q in xm.搜尋詞(題, ("fed decision",)):
+            self.assertNotRegex(q, r"december|2026|\d")
+
+    def test_模型補的查詢詞_帶日期的整條丟掉(self):
+        out = xm.讀查詢詞('{"synonyms": ["FOMC", "2026 hike", "Dec hike", "rate hike", 7], '
+                         '"framings": ["Fed hikes in December", "fed decision"]}')
+        self.assertEqual(out, ("fed decision", "FOMC", "rate hike"))
+
+    def test_查詢詞模型壞掉就當沒有(self):
+        self.assertEqual(asyncio.run(xm.想查詢詞(題, "r", AsyncMock(side_effect=RuntimeError))), ())
+        self.assertEqual(xm.讀查詢詞("亂回"), ())
+
+    def test_判定來源同網域的Kalshi事件排最前面(self):
+        目錄 = {"events": [
+            {"event_ticker": "KXWEIRD-1", "series_ticker": "KXWEIRD", "title": "Something unrelated",
+             "settlement_sources": [{"name": "Fed", "url": "https://www.federalreserve.gov/monetarypolicy"}],
+             "markets": [{"yes_sub_title": "Above 4.00%", "yes_bid_dollars": "0.40", "yes_ask_dollars": "0.42"}]}],
+            "cursor": ""}
+        with patch.object(xm, "_取", lambda u, p: 目錄 if u == xm.接口["kalshi"] else None):
+            池 = xm.撈候選(題, (), "Resolves per https://federalreserve.gov/newsevents statement.")
+        self.assertEqual(池[0].標題, "Something unrelated — Above 4.00%")
+
+    def test_網域比對(self):
+        self.assertEqual(xm.網域("https://www.federalreserve.gov/a"), "federalreserve.gov")
+        self.assertEqual(xm.網域("https://news.bbc.co.uk/x"), "bbc.co.uk")
 
 
 class 挑選測試(unittest.TestCase):
