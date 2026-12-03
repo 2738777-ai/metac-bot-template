@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       pilot_post_id:
-        description: 'One open post ID in the selected tournament'
-        required: true
+        description: 'One open post ID for a pilot run. Leave empty for a full run (only when XIAOWANG_LIVE is 1).'
+        required: false
+        default: ''
         type: string
       pilot_project:
         description: 'Tournament for this one-post run'
@@ -35,7 +36,8 @@ concurrency:
 # Daily job to run the simple forecast bot
 jobs:
   forecast_job:
-    if: github.event_name == 'workflow_dispatch' || vars.XIAOWANG_LIVE == '1'
+    # 單題試跑：手動按並填題號。正式全賽：排程，或外部鬧鐘按鈕（題號留空），兩者都要 XIAOWANG_LIVE=1
+    if: (github.event_name == 'workflow_dispatch' && inputs.pilot_post_id != '') || vars.XIAOWANG_LIVE == '1'
     runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
     steps: # sets up the steps that will be run in order
       # setup repository with all necessary dependencies - keep as is
@@ -52,7 +54,7 @@ jobs:
         run: uv sync --locked
       - name: Run bot
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$PILOT_POST_ID" ]]; then
             args=(--mode tournament --pilot-project "$PILOT_PROJECT" --pilot-post-id="$PILOT_POST_ID")
             if [[ -n "$PILOT_QUESTION_ID" ]]; then
               args+=(--pilot-question-id="$PILOT_QUESTION_ID")
