@@ -18,6 +18,10 @@ import xiaowang_market as xm  # noqa: E402
         {"question": "Will the Fed cut rates after the December 2026 meeting?",
          "outcomePrices": "[\"0.5\", \"0.5\"]", "volumeNum": 0, "closed": False, "endDate": "2026-12-09T00:00:00Z"},
         {"question": "Closed old market", "outcomePrices": "[\"0.9\",\"0.1\"]", "volumeNum": 5, "closed": True},
+        {"question": "Will the Fed pause in December 2026?", "outcomes": "[\"No\", \"Yes\"]",
+         "outcomePrices": "[\"0.93\", \"0.07\"]", "volumeNum": 500, "closed": False, "endDate": "2026-12-09"},
+        {"question": "Who wins the Fed chair race?", "outcomes": "[\"Warsh\", \"Hassett\"]",
+         "outcomePrices": "[\"0.6\", \"0.4\"]", "volumeNum": 500, "closed": False},
     ]}]},
     "manifold": [
         {"question": "Will the Fed hike in December 2026?", "outcomeType": "BINARY", "probability": 0.80,
@@ -26,10 +30,12 @@ import xiaowang_market as xm  # noqa: E402
          "volume": 50, "isResolved": False, "url": "https://manifold.markets/u/ffr"},
     ],
     "kalshi": {"events": [
-        {"event_ticker": "KXFEDDECISION-26DEC", "series_ticker": "KXFEDDECISION", "title": "Fed decision in December 2026",
-         "sub_title": "Federal Reserve rate", "markets": [
+        {"event_ticker": "KXFEDDECISION-26DEC", "series_ticker": "KXFEDDECISION", "title": "Fed decision in Dec 2026?",
+         "sub_title": "", "markets": [
              {"ticker": "KXFEDDECISION-26DEC-H25", "yes_sub_title": "Hike 25bps", "yes_bid_dollars": "0.76",
               "yes_ask_dollars": "0.78", "last_price_dollars": "0.77", "close_time": "2026-12-09T19:00:00Z"},
+             {"ticker": "KXFEDDECISION-26DEC-H26", "yes_sub_title": "Hike >25bps", "yes_bid_dollars": "0.03",
+              "yes_ask_dollars": "0.05", "last_price_dollars": "0.04", "close_time": "2026-12-09T19:00:00Z"},
              {"ticker": "KXFEDDECISION-26DEC-C25", "yes_sub_title": "Cut 25bps", "yes_bid_dollars": "0.00",
               "yes_ask_dollars": "0.60", "last_price_dollars": "0", "close_time": "2026-12-09T19:00:00Z"}]},
         {"event_ticker": "KXNBA-26", "series_ticker": "KXNBA", "title": "NBA champion", "markets": []},
@@ -58,14 +64,14 @@ class 撈候選測試(unittest.TestCase):
         價 = {c.標題: c.價 for c in 池}
         self.assertAlmostEqual(價["Will the Fed increase rates by 25 bps after the December 2026 meeting?"], 0.84)
         self.assertAlmostEqual(價["Will the Fed hike in December 2026?"], 0.80)
-        self.assertAlmostEqual(價["Fed decision in December 2026 — Hike 25bps"], 0.77)
+        self.assertAlmostEqual(價["Fed decision in Dec 2026? — Hike 25bps"], 0.77)
 
     def test_沒人交易的五成_非是非題_已結束_價差太大都不收(self):
         標題 = {c.標題 for c in xm.撈候選(題)}
         self.assertNotIn("Will the Fed cut rates after the December 2026 meeting?", 標題)
         self.assertNotIn("Fed funds rate end of 2026", 標題)
         self.assertNotIn("Closed old market", 標題)
-        self.assertNotIn("Fed decision in December 2026 — Cut 25bps", 標題)
+        self.assertNotIn("Fed decision in Dec 2026? — Cut 25bps", 標題)
 
     def test_接口壞掉就是空池(self):
         with patch.object(xm, "_取", lambda u, p: None):
@@ -76,6 +82,55 @@ class 撈候選測試(unittest.TestCase):
         with patch.object(xm, "_取", lambda u, p: ["怪"] if "polymarket" in u else {"events": "怪"}):
             xm._kalshi目錄 = None
             self.assertEqual(xm.撈候選(題), [])
+
+
+class v3修正測試(unittest.TestCase):
+    def setUp(self):
+        xm._kalshi目錄 = None
+        self.enterContext(patch.object(xm, "_取", 假取))
+
+    def test_題目寫聯準會_市場寫Fed也撈得到(self):
+        標題 = {c.標題 for c in xm.撈候選(題)}
+        self.assertIn("Fed decision in Dec 2026? — Hike 25bps", 標題)
+        self.assertIn("Fed decision in Dec 2026? — Hike >25bps", 標題)
+
+    def test_No排第一時讀的是Yes的價格(self):
+        價 = {c.標題: c.價 for c in xm.撈候選(題)}
+        self.assertAlmostEqual(價["Will the Fed pause in December 2026?"], 0.07)
+
+    def test_不是是非題的Polymarket市場不收(self):
+        self.assertNotIn("Who wins the Fed chair race?", {c.標題 for c in xm.撈候選(題)})
+
+    def test_沒有雙邊報價不退回末筆成交價(self):
+        self.assertIsNone(xm.kalshi價({"yes_bid_dollars": None, "yes_ask_dollars": None, "last_price_dollars": "0.30"}))
+        self.assertIsNone(xm.kalshi價({"yes_bid_dollars": "0.10", "yes_ask_dollars": "0.60", "last_price_dollars": "0.30"}))
+
+    def test_一家不能佔滿全部名額(self):
+        多 = {"events": [{"slug": f"e{i}", "markets": [{"question": f"Fed hike December poly {i}",
+               "outcomePrices": "[\"0.3\",\"0.7\"]", "volumeNum": 9}]} for i in range(60)]}
+        def 取(url, params):
+            return 多 if url == xm.接口["polymarket"] else 假取(url, params)
+        with patch.object(xm, "_取", 取):
+            xm._kalshi目錄 = None
+            池 = xm.撈候選(題)
+        self.assertEqual(len(池), xm.候選上限)
+        self.assertTrue(any(c.平台 == "kalshi" for c in 池))
+        self.assertTrue(any(c.平台 == "manifold" for c in 池))
+
+    def test_同一事件的互斥選項可以相加(self):
+        池 = [xm.候選("kalshi", "Hike 25", 0.77, "", "u"), xm.候選("kalshi", "Hike >25", 0.04, "", "u")]
+        p, why = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
+        self.assertAlmostEqual(p, 0.81)
+
+    def test_不同事件不准相加(self):
+        池 = [xm.候選("kalshi", "A", 0.40, "", "u1"), xm.候選("polymarket", "B", 0.40, "", "u2")]
+        p, _ = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
+        self.assertIsNone(p)
+
+    def test_相加超過一不收(self):
+        池 = [xm.候選("kalshi", "A", 0.70, "", "u"), xm.候選("kalshi", "B", 0.60, "", "u")]
+        p, _ = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
+        self.assertIsNone(p)
 
 
 class 挑選測試(unittest.TestCase):
@@ -95,13 +150,13 @@ class 挑選測試(unittest.TestCase):
 
     def test_選中三家一致取中位數(self):
         ids = [self.編號[t] for t in ("Will the Fed increase rates by 25 bps after the December 2026 meeting?",
-                                      "Will the Fed hike in December 2026?", "Fed decision in December 2026 — Hike 25bps")]
+                                      "Will the Fed hike in December 2026?", "Fed decision in Dec 2026? — Hike 25bps")]
         p, why = self.挑(json.dumps({"same": ids}))
         self.assertAlmostEqual(p, 0.80)
         self.assertIn("kalshi 77%", why)
 
     def test_模型回覆裡的數字絕不當價格(self):
-        i = self.編號["Fed decision in December 2026 — Hike 25bps"]
+        i = self.編號["Fed decision in Dec 2026? — Hike 25bps"]
         p, _ = self.挑(f'price is 99%! {{"same": [{i}], "price": 0.99}}')
         self.assertAlmostEqual(p, 0.77)
 
@@ -137,7 +192,7 @@ class 法典測試(unittest.TestCase):
         xm.檢查法典()
 
     def test_關鍵字去掉停用字(self):
-        self.assertEqual(xm.關鍵字("Will the Fed hike rates in December 2026?")[:3], ["fed", "hike", "rates"])
+        self.assertEqual(xm.關鍵字("Will the Fed hike rates in December 2026?")[:4], ["fed", "hike", "december", "rates"])
 
 
 # ══ 接上主程式的整合測試 ══
