@@ -51,6 +51,7 @@ def 假取(url, params):
 
 
 題 = "Will the Federal Reserve raise the federal funds target range at its December 2026 FOMC meeting?"
+單合約題 = "Will the Fed hike by exactly 25 bps at the December 2026 FOMC meeting?"
 
 
 class 撈候選測試(unittest.TestCase):
@@ -117,20 +118,30 @@ class v3修正測試(unittest.TestCase):
         self.assertTrue(any(c.平台 == "kalshi" for c in 池))
         self.assertTrue(any(c.平台 == "manifold" for c in 池))
 
-    def test_同一事件的互斥選項可以相加(self):
-        池 = [xm.候選("kalshi", "Hike 25", 0.77, "", "u"), xm.候選("kalshi", "Hike >25", 0.04, "", "u")]
-        p, why = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
-        self.assertAlmostEqual(p, 0.81)
+    def test_同一事件也不接受模型自行相加(self):
+        池 = [xm.候選("kalshi", "Hike 25", 0.32, "", "u"),
+             xm.候選("kalshi", "Hold", 0.41, "", "u"),
+             xm.候選("kalshi", "Hike >25", 0.17, "", "u")]
+        for payload in ('{"same": [], "sum": [1, 2]}', '{"same": [], "sum": [1, 3]}'):
+            with self.subTest(payload=payload):
+                p, _ = asyncio.run(xm.挑選(單合約題, "r", "", 池, AsyncMock(return_value=payload)))
+                self.assertIsNone(p)
+
+    def test_整體升息題不以單一升幅覆蓋模型機率(self):
+        池 = [xm.候選("kalshi", "Hike 25", 0.77, "", "u")]
+        ask = AsyncMock(return_value='{"same":[1]}')
+        p, reason = asyncio.run(xm.挑選(題, "r", "", 池, ask))
+        self.assertIsNone(p)
+        self.assertIn("只供研究", reason)
+        ask.assert_not_awaited()
 
     def test_不同事件不准相加(self):
         池 = [xm.候選("kalshi", "A", 0.40, "", "u1"), xm.候選("polymarket", "B", 0.40, "", "u2")]
-        p, _ = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
+        p, _ = asyncio.run(xm.挑選(單合約題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
         self.assertIsNone(p)
 
-    def test_相加超過一不收(self):
-        池 = [xm.候選("kalshi", "A", 0.70, "", "u"), xm.候選("kalshi", "B", 0.60, "", "u")]
-        p, _ = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [], "sum": [1, 2]}')))
-        self.assertIsNone(p)
+    def test_只接受整數合約編號(self):
+        self.assertEqual(xm.讀挑選('{"same":[1.5, 1, true, 2]}', 2), [1, 2])
 
 
 class v4參考車做法測試(unittest.TestCase):
@@ -154,11 +165,31 @@ class v4參考車做法測試(unittest.TestCase):
         目錄 = {"events": [
             {"event_ticker": "KXWEIRD-1", "series_ticker": "KXWEIRD", "title": "Something unrelated",
              "settlement_sources": [{"name": "Fed", "url": "https://www.federalreserve.gov/monetarypolicy"}],
-             "markets": [{"yes_sub_title": "Above 4.00%", "yes_bid_dollars": "0.40", "yes_ask_dollars": "0.42"}]}],
+             "markets": [{"yes_sub_title": "Above 4.00%", "yes_bid_dollars": "0.40", "yes_ask_dollars": "0.42"}]},
+            {"event_ticker": "KXKEYWORDS-1", "series_ticker": "KXKEYWORDS",
+             "title": "Fed hike December 2026 federal funds target range",
+             "settlement_sources": [{"url": "https://example.org/rules"}],
+             "markets": [{"yes_sub_title": "Yes", "yes_bid_dollars": "0.50", "yes_ask_dollars": "0.52"}]}],
             "cursor": ""}
         with patch.object(xm, "_取", lambda u, p: 目錄 if u == xm.接口["kalshi"] else None):
             池 = xm.撈候選(題, (), "Resolves per https://federalreserve.gov/newsevents statement.")
         self.assertEqual(池[0].標題, "Something unrelated — Above 4.00%")
+
+    def test_指定聯準會事件不在目錄時直接取得兩個合約(self):
+        xm._kalshi目錄 = []
+        原事件 = 假回應["kalshi"]["events"][0]
+        事件 = {k: v for k, v in 原事件.items() if k != "markets"}
+        回應 = {"event": 事件, "markets": 原事件["markets"]}
+        地址 = xm.接口["kalshi"] + "/KXFEDDECISION-26DEC"
+        with patch.object(xm, "_取", side_effect=lambda url, params: 回應 if url == 地址 else None):
+            池 = xm.撈候選(題, (), "Source https://www.federalreserve.gov/monetarypolicy/")
+        self.assertEqual({c.合約代號 for c in 池}, {"KXFEDDECISION-26DEC-H25", "KXFEDDECISION-26DEC-H26"})
+        self.assertTrue(all(c.指定會議 for c in 池))
+
+    def test_指定事件回答不同會議時不採用(self):
+        with patch.object(xm, "_取", return_value={"event": {"event_ticker": "KXFEDDECISION-27JAN"},
+                                                   "markets": 假回應["kalshi"]["events"][0]["markets"]}):
+            self.assertIsNone(xm.kalshi指定事件("KXFEDDECISION-26DEC"))
 
     def test_網域比對(self):
         self.assertEqual(xm.網域("https://www.federalreserve.gov/a"), "federalreserve.gov")
@@ -173,7 +204,7 @@ class 挑選測試(unittest.TestCase):
         self.編號 = {c.標題: i for i, c in enumerate(self.池, 1)}
 
     def 挑(self, 回覆):
-        return asyncio.run(xm.挑選(題, "r", "2026-12-09", self.池, AsyncMock(return_value=回覆)))
+        return asyncio.run(xm.挑選(單合約題, "r", "2026-12-09", self.池, AsyncMock(return_value=回覆)))
 
     def test_提示裡看不到價格(self):
         提示 = xm.挑選提示(題, "r", "2026-12-09", self.池)
@@ -203,13 +234,13 @@ class 挑選測試(unittest.TestCase):
 
     def test_選中的市場互相矛盾就不照抄(self):
         池 = [xm.候選("kalshi", "A", 0.80, "", "u1"), xm.候選("manifold", "B", 0.40, "", "u2")]
-        p, why = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [1, 2]}')))
+        p, why = asyncio.run(xm.挑選(單合約題, "r", "", 池, AsyncMock(return_value='{"same": [1, 2]}')))
         self.assertIsNone(p)
         self.assertIn("不照抄", why)
 
     def test_極端價格被夾住(self):
         池 = [xm.候選("kalshi", "A", 0.999, "", "u")]
-        p, _ = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [1]}')))
+        p, _ = asyncio.run(xm.挑選(單合約題, "r", "", 池, AsyncMock(return_value='{"same": [1]}')))
         self.assertEqual(p, 0.98)
 
     def test_空池不呼叫模型(self):
@@ -236,7 +267,7 @@ class 主程式整合(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from main import BinaryPrediction, BinaryQuestion, FallTemplateBot2026
         self.bot = FallTemplateBot2026(publish_reports_to_metaculus=False)
-        self.q = BinaryQuestion(question_text=題, resolution_criteria="r")
+        self.q = BinaryQuestion(question_text=單合約題, resolution_criteria="r", fine_print="Fine print marker")
         self.llm = self.enterContext(patch.object(self.bot, "get_llm")).return_value
         self.llm.invoke = AsyncMock(return_value="reasons\nProbability: 22%")
         parser = self.enterContext(patch("main.structure_output"))
@@ -254,6 +285,7 @@ class 主程式整合(unittest.IsolatedAsyncioTestCase):
     async def test_開關開著照抄真實市場價(self):
         async def 回(prompt):
             if "Candidate markets" in prompt:
+                self.assertIn("Fine print marker", prompt)
                 i = [line for line in prompt.splitlines() if "Hike 25bps" in line][0].split(".")[0]
                 return f'{{"same": [{i}]}}'
             return "reasons\nProbability: 22%"

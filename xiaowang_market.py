@@ -1,4 +1,4 @@
-"""市場優先 v2：直接向官方接口拿真實市場價，再由模型挑出「同一件事」，照抄交卷。
+"""市場優先：直接向官方接口拿真實市場價，再由模型挑出「同一件事」，照抄交卷。
 
 開關：環境變數 XIAOWANG_MARKET_FIRST=1。沒開時什麼都不做，跟原版一模一樣。
 
@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import statistics
@@ -69,6 +70,9 @@ class 候選:
     價: float | None
     截止: str
     網址: str
+    合約代號: str = ""
+    判定來源相符: bool = False
+    指定會議: bool = False
 
 
 def enabled() -> bool:
@@ -91,7 +95,7 @@ def _數(x) -> float | None:
         v = float(x)
     except (TypeError, ValueError):
         return None
-    return v if v == v else None
+    return v if math.isfinite(v) else None
 
 
 def 關鍵字(題目: str, 上限: int = 6) -> list[str]:
@@ -251,7 +255,7 @@ def kalshi目錄() -> list[dict]:
 
 def kalshi價(m: dict) -> float | None:
     買, 賣 = _數(m.get("yes_bid_dollars")), _數(m.get("yes_ask_dollars"))
-    if 買 is not None and 賣 is not None and 賣 > 0 and 0 <= 賣 - 買 <= 買賣價差上限:
+    if 買 is not None and 賣 is not None and 0 < 買 <= 賣 <= 1 and 賣 - 買 <= 買賣價差上限:
         return (買 + 賣) / 2
     return None                               # v3：沒有合格的雙邊報價就不算價格，不退回末筆成交價
 
@@ -263,32 +267,64 @@ def 網域(url: str) -> str:
     return ".".join(parts[-3:]) if len(parts) > 2 and parts[-2] in ("co", "com", "gov", "org", "ac") else ".".join(parts[-2:])
 
 
+def 聯準會會議代號(題目: str) -> str:
+    """Identify a named FOMC month for discovery, without inferring its settlement rule."""
+    if not re.search(r"\b(?:fed|fomc|federal reserve|federal funds)\b", 題目, re.I):
+        return ""
+    日期 = re.findall(r"\b(" + "|".join(月份) + r")\s+(20\d{2})\b", 題目, re.I)
+    if len(日期) != 1:
+        return ""
+    月, 年 = 日期[0]
+    return f"KXFEDDECISION-{年[-2:]}{月[:3].upper()}"
+
+
+def kalshi指定事件(代號: str) -> dict | None:
+    if not 代號:
+        return None
+    data = _取(f"{接口['kalshi']}/{代號}", {"with_nested_markets": "true"})
+    if not isinstance(data, dict) or not isinstance(data.get("event"), dict):
+        return None
+    事件 = data["event"]
+    if 事件.get("event_ticker") != 代號:
+        return None
+    合約 = 事件.get("markets") or data.get("markets")
+    if not isinstance(合約, list) or not 合約:
+        return None
+    return {**事件, "markets": 合約}
+
+
 def kalshi候選(題目: str, 額外詞: tuple[str, ...] = (), 判定: str = "") -> list[候選]:
     k = 關鍵字(題目, 10) + [w.lower() for e in 額外詞 for w in e.split() if len(w) > 2 and w.lower() not in 停用字]
     k = list(dict.fromkeys(k))
-    題目網域 = {網域(u) for u in re.findall(r"https?://[^\s)\]>\"']+", 判定 or "")} - {"metaculus.com", ""}
+    題目網域 = {網域(u) for u in re.findall(r'https?://[^\s)\]>"\']+', 判定 or "")} - {"metaculus.com", ""}
     if not k and not 題目網域:
         return []
+    指定代號 = 聯準會會議代號(題目)
+    指定事件 = kalshi指定事件(指定代號)
+    目錄 = kalshi目錄()
+    if 指定事件 is not None:
+        目錄 = [指定事件, *(ev for ev in 目錄 if ev.get("event_ticker") != 指定代號)]
     打分 = []
-    for ev in kalshi目錄():
-        # v4：判定來源比對——題目指定的官方網站，和 Kalshi 事件的結算來源是同一個網域，直接排最前面
+    for ev in 目錄:
         來源 = {網域(str(x.get("url") or "")) for x in ev.get("settlement_sources") or [] if isinstance(x, dict)}
-        if 題目網域 & 來源:
-            打分.append((100, ev))
-            continue
+        來源相符 = bool(題目網域 & 來源)
+        指定會議 = bool(指定代號 and ev.get("event_ticker") == 指定代號)
         文 = " ".join([str(ev.get(f) or "") for f in ("title", "sub_title", "event_ticker", "series_ticker")]
                      + [str(m.get("yes_sub_title") or "") for m in ev.get("markets") or [] if isinstance(m, dict)])
         分 = 相似分(文, k)
-        if 分 >= 2:
-            打分.append((分, ev))
-    打分.sort(key=lambda t: -t[0])
+        if 指定會議 or 來源相符 or 分 >= 2:
+            打分.append((指定會議, 來源相符, 分, ev))
+    打分.sort(key=lambda t: t[:3], reverse=True)
     out = []
-    for _, ev in 打分[:30]:
+    for 指定會議, 來源相符, _, ev in 打分[:30]:
         series, et = str(ev.get("series_ticker") or "").lower(), str(ev.get("event_ticker") or "").lower()
         for m in ev.get("markets") or []:
-            標題 = f"{ev.get('title','')} — {m.get('yes_sub_title') or m.get('ticker','')}"
+            if not isinstance(m, dict) or m.get("status") not in (None, "active", "open"):
+                continue
+            ticker = str(m.get("ticker") or "")
+            標題 = f"{ev.get('title','')} — {m.get('yes_sub_title') or ticker}"
             out.append(候選("kalshi", 標題, kalshi價(m), str(m.get("close_time") or "")[:10],
-                          f"https://kalshi.com/markets/{series}/x/{et}"))
+                          f"https://kalshi.com/markets/{series}/x/{et}", ticker, 來源相符, 指定會議))
     return out
 
 
@@ -306,7 +342,7 @@ def 撈候選(題目: str, 額外詞: tuple[str, ...] = (), 判定: str = "") ->
                 continue
             見.add(c.標題)
             乾淨.append(c)
-        乾淨.sort(key=lambda c: -相似分(c.標題, 詞))      # 同一家裡，越像題目的排越前面
+        乾淨.sort(key=lambda c: (c.指定會議, c.判定來源相符, 相似分(c.標題, 詞)), reverse=True)
         每家[家] = 乾淨
     out = []
     for 家, 額 in 每家名額.items():                    # 先照名額分，剩下的格子再補
@@ -322,41 +358,40 @@ def 挑選提示(題目: str, 判定: str, 截止: str, 池: list[候選]) -> st
         "You match a forecasting question to prediction markets. Prices are hidden on purpose.\n"
         f"Question: {題目}\nResolution criteria: {判定[:1500]}\nQuestion deadline: {截止 or 'unknown'}\n\n"
         f"Candidate markets:\n{列}\n\n"
-        "A market is SAME only if a Yes on it means Yes on the question AND a No on it means No: same event, "
-        "same threshold or outcome, and a deadline within 3 days of the question's. A market covering only part "
-        "of the question's Yes (e.g. 'hike exactly 25bp' when the question asks for any hike) is NOT SAME.\n"
-        "If the question's Yes equals several mutually exclusive outcomes of ONE event added together "
-        "(e.g. 'hike 25bp' + 'hike more than 25bp' = any hike), list ALL of them under \"sum\".\n"
-        'Reply with JSON only, e.g. {"same": [3], "sum": []} or {"same": [], "sum": [5, 6]} or {"same": [], "sum": []}.'
+        "Match each contract in both directions, using the event date, the threshold and the "
+        "resolution conditions. A trading close date is contextual, not a resolution condition. "
+        "A contract covering only part of Yes, or requiring several contracts, is not an exact match. "
+        "A shared official source does not establish equivalence.\n"
+        'Reply with JSON only, e.g. {"same": [3]} or {"same": []}.'
     )
 
 
-def 讀挑選(回覆: str, n: int, 欄: str = "same") -> list[int]:
+def 讀挑選(回覆: str, n: int) -> list[int]:
     m = re.search(r"\{.*\}", 回覆 or "", re.S)
     if not m:
         return []
     try:
-        ids = json.loads(m.group(0)).get(欄) or []
+        ids = json.loads(m.group(0)).get("same") or []
     except (ValueError, AttributeError):
         return []
     if not isinstance(ids, list):
         return []
-    return sorted({int(i) for i in ids if isinstance(i, (int, float)) and not isinstance(i, bool) and 1 <= int(i) <= n})
+    return sorted({i for i in ids if type(i) is int and 1 <= i <= n})
 
 
 async def 挑選(題目: str, 判定: str, 截止: str, 池: list[候選],
              ask: Callable[[str], Awaitable[str]]) -> tuple[float | None, str]:
     if not 池:
         return None, "官方接口沒有撈到任何有價格的候選市場"
+    # The named FOMC basket is useful for research, but its separate outcomes do not
+    # prove the exact threshold and exceptions of the whole Metaculus question.
+    if (聯準會會議代號(題目)
+            and re.search(r"\b(?:raise|increase|hike)\b", 題目, re.I)
+            and not re.search(r"\b(?:bps|basis points?|exactly)\b", 題目, re.I)):
+        return None, "聯準會整體升息題尚無已驗證的同義市場，候選只供研究"
     回覆 = await ask(挑選提示(題目, 判定, 截止, 池))
-    選 = [池[i - 1] for i in 讀挑選(回覆, len(池))]        # 法典二：價格只從候選本身拿
+    選 = [池[i - 1] for i in 讀挑選(回覆, len(池))]
     價 = [c.價 for c in 選]
-    加 = [池[i - 1] for i in 讀挑選(回覆, len(池), "sum")]
-    if len(加) >= 2 and len({(c.平台, c.網址) for c in 加}) == 1:   # 同一個事件的互斥選項才能相加
-        總 = sum(c.價 for c in 加)
-        if 總 <= 1.02:
-            價.append(min(總, 1.0))
-            選.append(候選(加[0].平台, " + ".join(c.標題 for c in 加), min(總, 1.0), 加[0].截止, 加[0].網址))
     if not 選:
         return None, f"撈到 {len(池)} 個候選，沒有一個是同一件事"
     if max(價) - min(價) > 分歧上限:
