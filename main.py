@@ -10,6 +10,7 @@ from typing import Literal
 import dotenv
 
 import xiaowang_lens as xw
+import xiaowang_market as xm
 
 # Runtime helpers (env validation, banners, dependency-warning suppression).
 from bot_helpers import (
@@ -375,7 +376,28 @@ class FallTemplateBot2026(ForecastBot):
         )
         prompt = xw.add_forecast(prompt)
 
-        return await self._binary_prompt_to_forecast(question, prompt)
+        prediction = await self._binary_prompt_to_forecast(question, prompt)
+        if not xm.enabled():
+            return prediction
+        # 市場優先（XIAOWANG_MARKET_FIRST=1 才會動）：價格只來自官方接口，模型只負責挑「同一件事」
+        try:
+            criteria = (question.resolution_criteria or "") + "\n" + (question.fine_print or "")
+            parser_llm = self.get_llm("parser", "llm")
+            extra = await xm.想查詢詞(question.question_text, criteria, parser_llm.invoke)
+            pool = await asyncio.to_thread(xm.撈候選, question.question_text, extra, criteria)
+            close = getattr(question, "close_time", None)
+            market_p, why = await xm.挑選(
+                question.question_text,
+                question.resolution_criteria or "",
+                close.strftime("%Y-%m-%d") if close else "",
+                pool,
+                parser_llm.invoke,
+            )
+        except Exception as error:  # 市場這一步壞掉，絕不影響原本的交卷
+            market_p, why = None, f"市場檢查出錯（{type(error).__name__}）"
+        p, note = xm.套用(prediction.prediction_value, market_p, why)
+        logger.info(f"Market-first for URL {question.page_url}: {note}")
+        return ReasonedPrediction(prediction_value=p, reasoning=prediction.reasoning + "\n\n" + note)
 
     async def _binary_prompt_to_forecast(
         self,

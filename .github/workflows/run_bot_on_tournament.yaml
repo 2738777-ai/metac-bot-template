@@ -75,6 +75,7 @@ jobs:
           SUBMIT_PILOT: ${{ inputs.submit_pilot }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
+          XIAOWANG_MARKET_FIRST: ${{ vars.XIAOWANG_MARKET_FIRST }} # 市場優先：設 1＝有同題市場價就照抄；沒設＝原版
           XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}
           XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
           PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
