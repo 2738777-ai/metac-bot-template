@@ -333,7 +333,7 @@ class FallTemplateBot2026(ForecastBot):
                 "Keep the original URLs and dates, and mark unverified claims.\n\n"
                 f"Retrieved news summaries:\n{research_notes}\n"
             )
-        return xm.add_research(xw.add_research(prompt))
+        return xw.add_research(prompt)
 
     ##################################### BINARY QUESTIONS #####################################
 
@@ -377,10 +377,22 @@ class FallTemplateBot2026(ForecastBot):
         prompt = xw.add_forecast(prompt)
 
         prediction = await self._binary_prompt_to_forecast(question, prompt)
-        # 市場優先（XIAOWANG_MARKET_FIRST=1 才會動）：有合格的同題市場價就照抄
-        p, note = xm.apply(prediction.prediction_value, research, datetime.now().date())
-        if note is None:
+        if not xm.enabled():
             return prediction
+        # 市場優先（XIAOWANG_MARKET_FIRST=1 才會動）：價格只來自官方接口，模型只負責挑「同一件事」
+        try:
+            pool = await asyncio.to_thread(xm.撈候選, question.question_text)
+            close = getattr(question, "close_time", None)
+            market_p, why = await xm.挑選(
+                question.question_text,
+                question.resolution_criteria or "",
+                close.strftime("%Y-%m-%d") if close else "",
+                pool,
+                self.get_llm("parser", "llm").invoke,
+            )
+        except Exception as error:  # 市場這一步壞掉，絕不影響原本的交卷
+            market_p, why = None, f"市場檢查出錯（{type(error).__name__}）"
+        p, note = xm.套用(prediction.prediction_value, market_p, why)
         logger.info(f"Market-first for URL {question.page_url}: {note}")
         return ReasonedPrediction(prediction_value=p, reasoning=prediction.reasoning + "\n\n" + note)
 

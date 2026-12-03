@@ -1,134 +1,187 @@
-"""市場優先的離線測試：不連網、不花錢。"""
+"""市場優先 v2 的離線測試：不連網、不花錢。接口回應照三家的真實欄位格式做假資料。"""
+import asyncio
+import json
 import os
 import sys
-from datetime import date
+import unittest
 from pathlib import Path
 from unittest import mock
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import xiaowang_market as xm  # noqa: E402
 
-今天 = date(2026, 12, 3)
-好 = "MARKET | Kalshi | 77 | 2026-12-03 | same_terms=yes | https://kalshi.com/markets/kxfeddecision/x/kxfeddecision-26dec"
+假回應 = {
+    "polymarket": {"events": [{"slug": "fed-decision-in-december", "title": "Fed decision in December?", "markets": [
+        {"question": "Will the Fed increase rates by 25 bps after the December 2026 meeting?",
+         "outcomePrices": "[\"0.84\", \"0.16\"]", "volumeNum": 120000, "closed": False, "endDate": "2026-12-09T00:00:00Z"},
+        {"question": "Will the Fed cut rates after the December 2026 meeting?",
+         "outcomePrices": "[\"0.5\", \"0.5\"]", "volumeNum": 0, "closed": False, "endDate": "2026-12-09T00:00:00Z"},
+        {"question": "Closed old market", "outcomePrices": "[\"0.9\",\"0.1\"]", "volumeNum": 5, "closed": True},
+    ]}]},
+    "manifold": [
+        {"question": "Will the Fed hike in December 2026?", "outcomeType": "BINARY", "probability": 0.80,
+         "volume": 900, "isResolved": False, "closeTime": 1796860800000, "url": "https://manifold.markets/u/fed-hike-dec"},
+        {"question": "Fed funds rate end of 2026", "outcomeType": "PSEUDO_NUMERIC", "probability": 0.41,
+         "volume": 50, "isResolved": False, "url": "https://manifold.markets/u/ffr"},
+    ],
+    "kalshi": {"events": [
+        {"event_ticker": "KXFEDDECISION-26DEC", "series_ticker": "KXFEDDECISION", "title": "Fed decision in December 2026",
+         "sub_title": "Federal Reserve rate", "markets": [
+             {"ticker": "KXFEDDECISION-26DEC-H25", "yes_sub_title": "Hike 25bps", "yes_bid_dollars": "0.76",
+              "yes_ask_dollars": "0.78", "last_price_dollars": "0.77", "close_time": "2026-12-09T19:00:00Z"},
+             {"ticker": "KXFEDDECISION-26DEC-C25", "yes_sub_title": "Cut 25bps", "yes_bid_dollars": "0.00",
+              "yes_ask_dollars": "0.60", "last_price_dollars": "0", "close_time": "2026-12-09T19:00:00Z"}]},
+        {"event_ticker": "KXNBA-26", "series_ticker": "KXNBA", "title": "NBA champion", "markets": []},
+    ], "cursor": ""},
+}
 
 
-def 開(v="1"):
-    return mock.patch.dict(os.environ, {"XIAOWANG_MARKET_FIRST": v})
+def 假取(url, params):
+    for k, u in xm.接口.items():
+        if url == u:
+            return 假回應[k]
+    return None
 
 
-def test_沒開時完全不變():
-    with 開(""):
-        assert xm.add_research("提示") == "提示"
-        assert xm.apply(0.22, 好, 今天) == (0.22, None)
+題 = "Will the Federal Reserve raise the federal funds target range at its December 2026 FOMC meeting?"
 
 
-def test_開了研究提示多一段市場檢查():
-    with 開():
-        out = xm.add_research("提示")
-        assert out.startswith("提示") and "MARKET |" in out and "Metaculus" in out
+class 撈候選測試(unittest.TestCase):
+    def setUp(self):
+        xm._kalshi目錄 = None
+        self.enterContext(patch.object(xm, "_取", 假取))
+
+    def test_三家都撈得到而且價格來自接口(self):
+        池 = xm.撈候選(題)
+        self.assertEqual({c.平台 for c in 池}, {"polymarket", "manifold", "kalshi"})
+        價 = {c.標題: c.價 for c in 池}
+        self.assertAlmostEqual(價["Will the Fed increase rates by 25 bps after the December 2026 meeting?"], 0.84)
+        self.assertAlmostEqual(價["Will the Fed hike in December 2026?"], 0.80)
+        self.assertAlmostEqual(價["Fed decision in December 2026 — Hike 25bps"], 0.77)
+
+    def test_沒人交易的五成_非是非題_已結束_價差太大都不收(self):
+        標題 = {c.標題 for c in xm.撈候選(題)}
+        self.assertNotIn("Will the Fed cut rates after the December 2026 meeting?", 標題)
+        self.assertNotIn("Fed funds rate end of 2026", 標題)
+        self.assertNotIn("Closed old market", 標題)
+        self.assertNotIn("Fed decision in December 2026 — Cut 25bps", 標題)
+
+    def test_接口壞掉就是空池(self):
+        with patch.object(xm, "_取", lambda u, p: None):
+            xm._kalshi目錄 = None
+            self.assertEqual(xm.撈候選(題), [])
+
+    def test_接口回傳怪格式不會當機(self):
+        with patch.object(xm, "_取", lambda u, p: ["怪"] if "polymarket" in u else {"events": "怪"}):
+            xm._kalshi目錄 = None
+            self.assertEqual(xm.撈候選(題), [])
 
 
-def test_有合格市場價就照抄():
-    with 開():
-        p, note = xm.apply(0.22, "news...\n" + 好, 今天)
-        assert abs(p - 0.77) < 1e-9 and "kalshi 77%" in note and "模型原本 22%" in note
+class 挑選測試(unittest.TestCase):
+    def setUp(self):
+        xm._kalshi目錄 = None
+        with patch.object(xm, "_取", 假取):
+            self.池 = xm.撈候選(題)
+        self.編號 = {c.標題: i for i, c in enumerate(self.池, 1)}
+
+    def 挑(self, 回覆):
+        return asyncio.run(xm.挑選(題, "r", "2026-12-09", self.池, AsyncMock(return_value=回覆)))
+
+    def test_提示裡看不到價格(self):
+        提示 = xm.挑選提示(題, "r", "2026-12-09", self.池)
+        for c in self.池:
+            self.assertNotIn(f"{100*c.價:.0f}%", 提示)
+
+    def test_選中三家一致取中位數(self):
+        ids = [self.編號[t] for t in ("Will the Fed increase rates by 25 bps after the December 2026 meeting?",
+                                      "Will the Fed hike in December 2026?", "Fed decision in December 2026 — Hike 25bps")]
+        p, why = self.挑(json.dumps({"same": ids}))
+        self.assertAlmostEqual(p, 0.80)
+        self.assertIn("kalshi 77%", why)
+
+    def test_模型回覆裡的數字絕不當價格(self):
+        i = self.編號["Fed decision in December 2026 — Hike 25bps"]
+        p, _ = self.挑(f'price is 99%! {{"same": [{i}], "price": 0.99}}')
+        self.assertAlmostEqual(p, 0.77)
+
+    def test_沒有同一件事(self):
+        p, why = self.挑('{"same": []}')
+        self.assertIsNone(p)
+        self.assertIn("沒有一個是同一件事", why)
+
+    def test_亂回或編號超出範圍(self):
+        for 回覆 in ("我不知道", '{"same": [999, -1]}', '{"same": "3"}', "{壞掉的"):
+            self.assertIsNone(self.挑(回覆)[0])
+
+    def test_選中的市場互相矛盾就不照抄(self):
+        池 = [xm.候選("kalshi", "A", 0.80, "", "u1"), xm.候選("manifold", "B", 0.40, "", "u2")]
+        p, why = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [1, 2]}')))
+        self.assertIsNone(p)
+        self.assertIn("不照抄", why)
+
+    def test_極端價格被夾住(self):
+        池 = [xm.候選("kalshi", "A", 0.999, "", "u")]
+        p, _ = asyncio.run(xm.挑選(題, "r", "", 池, AsyncMock(return_value='{"same": [1]}')))
+        self.assertEqual(p, 0.98)
+
+    def test_空池不呼叫模型(self):
+        ask = AsyncMock()
+        p, _ = asyncio.run(xm.挑選(題, "r", "", [], ask))
+        self.assertIsNone(p)
+        ask.assert_not_awaited()
 
 
-def test_沒找到就用模型():
-    with 開():
-        p, note = xm.apply(0.22, "MARKET | none", 今天)
-        assert p == 0.22 and "使用模型機率" in note
+class 法典測試(unittest.TestCase):
+    def test_法典全過(self):
+        xm.檢查法典()
 
-
-def test_條件不同不照抄():
-    with 開():
-        assert xm.apply(0.22, 好.replace("same_terms=yes", "same_terms=no"), 今天)[0] == 0.22
-
-
-def test_網址不是該平台不照抄():
-    with 開():
-        假 = 好.replace("https://kalshi.com", "https://kalshi.com.evil.example")
-        assert xm.apply(0.22, 假, 今天)[0] == 0.22
-
-
-def test_Metaculus不算市場():
-    with 開():
-        mq = "MARKET | Metaculus | 80 | 2026-12-03 | same_terms=yes | https://www.metaculus.com/questions/1/"
-        assert xm.apply(0.22, mq, 今天)[0] == 0.22
-
-
-def test_太舊的價不照抄():
-    with 開():
-        assert xm.apply(0.22, 好.replace("2026-12-03", "2026-11-20"), 今天)[0] == 0.22
-
-
-def test_未來日期不照抄():
-    with 開():
-        assert xm.apply(0.22, 好.replace("2026-12-03", "2026-12-09"), 今天)[0] == 0.22
-
-
-def test_兩個市場一致取中位數():
-    with 開():
-        two = 好 + "\nMARKET | Polymarket | 83 | 2026-12-02 | same_terms=yes | https://polymarket.com/event/fed-dec"
-        p, note = xm.apply(0.22, two, 今天)
-        assert abs(p - 0.80) < 1e-9 and "polymarket" in note
-
-
-def test_兩個市場矛盾就不照抄():
-    with 開():
-        two = 好 + "\nMARKET | Manifold | 40 | 2026-12-03 | same_terms=yes | https://manifold.markets/x/fed"
-        p, note = xm.apply(0.22, two, 今天)
-        assert p == 0.22 and "互相矛盾" in note
-
-
-def test_極端價格被夾住():
-    with 開():
-        assert xm.apply(0.5, 好.replace("| 77 |", "| 100 |"), 今天)[0] == 0.98
-        assert xm.apply(0.5, 好.replace("| 77 |", "| 0 |"), 今天)[0] == 0.02
-
-
-def test_價格超過百分之百不收():
-    with 開():
-        assert xm.apply(0.5, 好.replace("| 77 |", "| 140 |"), 今天)[0] == 0.5
-
-
-def test_子網域可以():
-    with 開():
-        sub = 好.replace("https://kalshi.com", "https://www.kalshi.com")
-        assert xm.apply(0.22, sub, 今天)[0] == 0.77
+    def test_關鍵字去掉停用字(self):
+        self.assertEqual(xm.關鍵字("Will the Fed hike rates in December 2026?")[:3], ["fed", "hike", "rates"])
 
 
 # ══ 接上主程式的整合測試 ══
-import unittest  # noqa: E402
-from unittest.mock import AsyncMock, patch  # noqa: E402
+def 開(v="1"):
+    return mock.patch.dict(os.environ, {"XIAOWANG_MARKET_FIRST": v})
 
 
 class 主程式整合(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from main import BinaryPrediction, BinaryQuestion, FallTemplateBot2026
         self.bot = FallTemplateBot2026(publish_reports_to_metaculus=False)
-        self.q = BinaryQuestion(question_text="Will the Fed hike in December?")
-        model = self.enterContext(patch.object(self.bot, "get_llm")).return_value
-        model.invoke = AsyncMock(return_value="reasons\nProbability: 22%")
+        self.q = BinaryQuestion(question_text=題, resolution_criteria="r")
+        self.llm = self.enterContext(patch.object(self.bot, "get_llm")).return_value
+        self.llm.invoke = AsyncMock(return_value="reasons\nProbability: 22%")
         parser = self.enterContext(patch("main.structure_output"))
         parser.return_value = BinaryPrediction(prediction_in_decimal=0.22)
+        xm._kalshi目錄 = None
+        self.enterContext(patch.object(xm, "_取", 假取))
 
-    async def test_開關關著交模型機率(self):
-        with 開(""):
-            r = await self.bot._run_forecast_on_binary(self.q, 好.replace("2026-12-03", date.today().isoformat()))
+    async def test_開關關著完全不碰市場(self):
+        with 開(""), patch.object(xm, "撈候選") as 撈:
+            r = await self.bot._run_forecast_on_binary(self.q, "")
+        撈.assert_not_called()
         self.assertAlmostEqual(r.prediction_value, 0.22)
         self.assertNotIn("市場優先", r.reasoning)
 
-    async def test_開關開著照抄市場並寫進理由(self):
+    async def test_開關開著照抄真實市場價(self):
+        async def 回(prompt):
+            if "Candidate markets" in prompt:
+                i = [line for line in prompt.splitlines() if "Hike 25bps" in line][0].split(".")[0]
+                return f'{{"same": [{i}]}}'
+            return "reasons\nProbability: 22%"
+        self.llm.invoke = AsyncMock(side_effect=回)
         with 開():
-            r = await self.bot._run_forecast_on_binary(self.q, 好.replace("2026-12-03", date.today().isoformat()))
+            r = await self.bot._run_forecast_on_binary(self.q, "")
         self.assertAlmostEqual(r.prediction_value, 0.77)
         self.assertIn("照抄同題市場價", r.reasoning)
 
-    async def test_研究提示開關(self):
-        with 開():
-            on = self.bot._get_research_prompt(self.q, "openrouter/google/gemini-3.5-flash-lite")
-        with 開(""):
-            off = self.bot._get_research_prompt(self.q, "openrouter/google/gemini-3.5-flash-lite")
-        self.assertIn("MARKET |", on)
-        self.assertNotIn("MARKET |", off)
+    async def test_市場這一步出錯不影響交卷(self):
+        with 開(), patch.object(xm, "撈候選", side_effect=RuntimeError("boom")):
+            r = await self.bot._run_forecast_on_binary(self.q, "")
+        self.assertAlmostEqual(r.prediction_value, 0.22)
+        self.assertIn("市場檢查出錯", r.reasoning)
+
+
+if __name__ == "__main__":
+    unittest.main()
