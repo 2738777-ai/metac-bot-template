@@ -10,6 +10,7 @@ from typing import Literal
 import dotenv
 
 import xiaowang_lens as xw
+import xiaowang_market as xm
 
 # Runtime helpers (env validation, banners, dependency-warning suppression).
 from bot_helpers import (
@@ -332,7 +333,7 @@ class FallTemplateBot2026(ForecastBot):
                 "Keep the original URLs and dates, and mark unverified claims.\n\n"
                 f"Retrieved news summaries:\n{research_notes}\n"
             )
-        return xw.add_research(prompt)
+        return xm.add_research(xw.add_research(prompt))
 
     ##################################### BINARY QUESTIONS #####################################
 
@@ -375,7 +376,13 @@ class FallTemplateBot2026(ForecastBot):
         )
         prompt = xw.add_forecast(prompt)
 
-        return await self._binary_prompt_to_forecast(question, prompt)
+        prediction = await self._binary_prompt_to_forecast(question, prompt)
+        # 市場優先（XIAOWANG_MARKET_FIRST=1 才會動）：有合格的同題市場價就照抄
+        p, note = xm.apply(prediction.prediction_value, research, datetime.now().date())
+        if note is None:
+            return prediction
+        logger.info(f"Market-first for URL {question.page_url}: {note}")
+        return ReasonedPrediction(prediction_value=p, reasoning=prediction.reasoning + "\n\n" + note)
 
     async def _binary_prompt_to_forecast(
         self,
