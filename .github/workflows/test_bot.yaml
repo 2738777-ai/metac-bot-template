@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       submit_pilot:
-        description: 'Submit one scored forecast for seasonal post 46815, numeric question 47073. Unchecked only checks eligibility.'
+        description: 'Submit one scored forecast for seasonal post 46816, numeric question 47074. Unchecked only checks eligibility.'
         type: boolean
         default: false
 
@@ -51,7 +51,7 @@ jobs:
             >&2 echo 'Leave XIAOWANG_LIVE and XIAOWANG_MARKET_FIRST unset for this pilot.'
             exit 2
           fi
-          args=(--mode tournament --pilot-project seasonal --pilot-post-id=46815 --pilot-question-id=47073)
+          args=(--mode tournament --pilot-project seasonal --pilot-post-id=46816 --pilot-question-id=47074)
           if [[ "$SUBMIT_PILOT" == true ]]; then
             if [[ "$XIAOWANG_LENS" != 0 ]]; then
               >&2 echo 'Set repository variable XIAOWANG_LENS to 0 before launching this pilot.'
