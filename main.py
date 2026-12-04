@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import math
+import os
 import re
 from datetime import datetime, timezone
 from time import monotonic, time
@@ -992,8 +993,8 @@ if __name__ == "__main__":
         if preflight_only:
             print("Preflight passed. No model calls or submissions.")
             raise SystemExit(0)
-        if not private_rules_active:
-            parser.error("Enable Xiaowang and provide both rule secrets before submitting the pilot.")
+        if os.getenv("XIAOWANG_LENS", "").strip() == "1" and not private_rules_active:
+            parser.error("Provide both rule secrets when submitting a pilot with Xiaowang enabled.")
 
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
@@ -1096,5 +1097,7 @@ if __name__ == "__main__":
     )
     if not private_rules_active:
         template_bot.log_report_summary(forecast_reports)
-    elif any(isinstance(report, BaseException) for report in forecast_reports):
+    if (args.submit_pilot or private_rules_active) and any(
+        isinstance(report, BaseException) for report in forecast_reports
+    ):
         raise SystemExit(1)
