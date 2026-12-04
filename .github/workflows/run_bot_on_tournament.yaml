@@ -24,8 +24,6 @@ on:
         description: 'Submit one forecast. Leave unchecked to check the post without model calls.'
         default: false
         type: boolean
-  schedule:
-    - cron: "7,27,47 * * * *" # every 20 min, offset off the hour. Make sure to skip already-forecasted questions!
 
 # Add concurrency group to prevent parallel runs
 concurrency:
@@ -35,53 +33,40 @@ concurrency:
 
 # Daily job to run the simple forecast bot
 jobs:
-  forecast_job:
-    # 單題試跑：手動按並填題號。正式全賽：排程，或外部鬧鐘按鈕（題號留空），兩者都要 XIAOWANG_LIVE=1
-    if: (github.event_name == 'workflow_dispatch' && inputs.pilot_post_id != '') || vars.XIAOWANG_LIVE == '1'
-    runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
-    steps: # sets up the steps that will be run in order
-      # setup repository with all necessary dependencies - keep as is
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（釘死版本，防供應鏈攻擊）
+  rehearsal:
+    # 預演專用分支：不呼叫任何模型、不送出任何預測。只給 Metaculus 讀取用的通行證，不給任何模型金鑰。
+    if: github.ref == 'refs/heads/xiaowang/rehearsal' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
-      - name: Install uv
-        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.13.1"
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run bot
+      - run: uv sync --locked
+      - name: 一、時間與開關（只顯示有沒有設、是不是 1，不顯示任何密鑰）
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$PILOT_POST_ID" ]]; then
-            args=(--mode tournament --pilot-project "$PILOT_PROJECT" --pilot-post-id="$PILOT_POST_ID")
-            if [[ -n "$PILOT_QUESTION_ID" ]]; then
-              args+=(--pilot-question-id="$PILOT_QUESTION_ID")
-            fi
-            if [[ "$SUBMIT_PILOT" == true ]]; then
-              args+=(--submit-pilot)
-            fi
-            uv run python main.py "${args[@]}"
-          else
-            uv run python main.py
-          fi
-        # this reads the environment variables from the github repository.
-        # Store under Settings --> Secrets and variables --> Actions
+          echo "現在 UTC：$(date -u '+%Y-%m-%d %H:%M')，台北：$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')"
+          echo "XIAOWANG_LIVE=${LIVE:-（沒設）}  XIAOWANG_LENS=${LENS:-（沒設）}  XIAOWANG_MARKET_FIRST=${MF:-（沒設）}"
+          [ -n "$TOKEN" ] && echo "METACULUS_TOKEN：有設" || echo "METACULUS_TOKEN：沒設！"
+          [ -n "$ORKEY" ] && echo "OPENROUTER_API_KEY：有設（這次不使用）" || echo "OPENROUTER_API_KEY：沒設！"
         env:
-          PILOT_POST_ID: ${{ inputs.pilot_post_id }}
-          PILOT_PROJECT: ${{ inputs.pilot_project }}
-          PILOT_QUESTION_ID: ${{ inputs.pilot_question_id }}
-          SUBMIT_PILOT: ${{ inputs.submit_pilot }}
-          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
-          XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
-          XIAOWANG_MARKET_FIRST: ${{ vars.XIAOWANG_MARKET_FIRST }} # 市場優先：設 1＝有同題市場價就照抄；沒設＝原版
-          XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}
-          XIAOWANG_FORECAST_RULES: ${{ secrets.XIAOWANG_FORECAST_RULES }}
-          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
-          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
-          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+          LIVE: ${{ vars.XIAOWANG_LIVE }}
+          LENS: ${{ vars.XIAOWANG_LENS }}
+          MF: ${{ vars.XIAOWANG_MARKET_FIRST }}
+          TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          ORKEY: ${{ secrets.OPENROUTER_API_KEY }}
+      - name: 二、小比賽目前開放、還沒答的題（只讀）
+        run: uv run python main.py --mode tournament --pilot-project minibench --list-open
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+      - name: 三、主賽目前開放、還沒答的題（只讀）
+        if: always()
+        run: uv run python main.py --mode tournament --pilot-project seasonal --list-open
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
