@@ -1,4 +1,4 @@
-name: Forecast on new AI tournament questions
+name: 小王正式預測（主賽＋小比賽）
 
 on:
   workflow_dispatch:
@@ -20,6 +20,10 @@ on:
         description: 'Optional child question ID for a grouped post'
         required: false
         type: string
+      check_only:
+        description: '只檢查：列出兩個比賽還沒答的題，不呼叫模型、不送出'
+        default: false
+        type: boolean
       submit_pilot:
         description: 'Submit one forecast. Leave unchecked to check the post without model calls.'
         default: false
@@ -37,7 +41,8 @@ concurrency:
 jobs:
   forecast_job:
     # 單題試跑：手動按並填題號。正式全賽：排程，或外部鬧鐘按鈕（題號留空），兩者都要 XIAOWANG_LIVE=1
-    if: (github.event_name == 'workflow_dispatch' && inputs.pilot_post_id != '') || vars.XIAOWANG_LIVE == '1'
+    # 只檢查或單題試跑：手動按。正式全賽：排程或手動按（題號留空），都要 XIAOWANG_LIVE=1
+    if: (github.event_name == 'workflow_dispatch' && (inputs.check_only || inputs.pilot_post_id != '')) || vars.XIAOWANG_LIVE == '1'
     runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
     timeout-minutes: 30
     # 每一輪查完就結束，不在機器上空等（GitHub 曾因空等接力停用本倉庫的 Actions）
@@ -58,7 +63,10 @@ jobs:
         run: uv sync --locked
       - name: Run bot
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$PILOT_POST_ID" ]]; then
+          if [[ "$CHECK_ONLY" == true ]]; then
+            uv run python main.py --mode tournament --pilot-project seasonal --list-open
+            uv run python main.py --mode tournament --pilot-project minibench --list-open
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$PILOT_POST_ID" ]]; then
             args=(--mode tournament --pilot-project "$PILOT_PROJECT" --pilot-post-id="$PILOT_POST_ID")
             if [[ -n "$PILOT_QUESTION_ID" ]]; then
               args+=(--pilot-question-id="$PILOT_QUESTION_ID")
@@ -77,6 +85,7 @@ jobs:
           PILOT_PROJECT: ${{ inputs.pilot_project }}
           PILOT_QUESTION_ID: ${{ inputs.pilot_question_id }}
           SUBMIT_PILOT: ${{ inputs.submit_pilot }}
+          CHECK_ONLY: ${{ inputs.check_only }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
           XIAOWANG_MARKET_FIRST: ${{ vars.XIAOWANG_MARKET_FIRST }} # 市場優先：設 1＝有同題市場價就照抄；沒設＝原版
