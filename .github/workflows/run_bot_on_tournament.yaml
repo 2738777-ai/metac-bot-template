@@ -39,14 +39,11 @@ jobs:
     # 單題試跑：手動按並填題號。正式全賽：排程，或外部鬧鐘按鈕（題號留空），兩者都要 XIAOWANG_LIVE=1
     if: (github.event_name == 'workflow_dispatch' && inputs.pilot_post_id != '') || vars.XIAOWANG_LIVE == '1'
     runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
-    timeout-minutes: 60
-    # 自我接力需要用 GitHub 內建的臨時通行證按自己的按鈕；不需要任何個人通行證或外部網站
+    timeout-minutes: 30
+    # 每一輪查完就結束，不在機器上空等（GitHub 曾因空等接力停用本倉庫的 Actions）
     permissions:
       contents: read
-      actions: write
     steps: # sets up the steps that will be run in order
-      - name: 記下開始時間（接力用）
-        run: echo "RELAY_START=$(date +%s)" >> "$GITHUB_ENV"
       # setup repository with all necessary dependencies - keep as is
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（釘死版本，防供應鏈攻擊）
@@ -92,21 +89,3 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
           ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
-      # ── 自我接力：取代外部鬧鐘 ──
-      # 只有「正式全賽」且 XIAOWANG_LIVE=1 時才接力；單題試跑不接力。
-      # 每一棒至少間隔 20 分鐘；下一棒啟動時會重新檢查 XIAOWANG_LIVE，改成 0 就自動停（最慢一棒內生效）。
-      # 同一時間只會有一棒在跑、最多一棒排隊（concurrency），不會無限分裂。
-      - name: 接力：20 分鐘後叫醒下一棒
-        if: always() && vars.XIAOWANG_LIVE == '1' && !(github.event_name == 'workflow_dispatch' && inputs.pilot_post_id != '')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          wait=$(( 1200 - ($(date +%s) - RELAY_START) ))
-          if [ "$wait" -gt 0 ]; then echo "等 $wait 秒再接力"; sleep "$wait"; fi
-          for i in 1 2 3; do
-            if gh workflow run run_bot_on_tournament.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"; then
-              echo "已叫醒下一棒"; exit 0
-            fi
-            echo "第 $i 次接力失敗，30 秒後重試"; sleep 30
-          done
-          echo "::error::接力三次都失敗，鏈斷了（排程仍是備援）"; exit 1
