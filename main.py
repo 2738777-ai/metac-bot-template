@@ -156,6 +156,20 @@ class _PacedOpenRouterReasoner(GeneralLlm):
         return max(cls._request_interval, seconds) if math.isfinite(seconds) else 60.0
 
 
+
+async def _invoke_research_with_retry(researcher: GeneralLlm, prompt: str, waits: tuple[float, ...] = (20.0, 45.0)) -> str:
+    """研究模型被上游暫時限流（429）時，等一下再試，最多再試 len(waits) 次。其他錯誤照原樣拋出。"""
+    for attempt, wait in enumerate((*waits, None)):
+        try:
+            return await researcher.invoke(prompt)
+        except Exception as error:  # noqa: BLE001
+            is_rate_limit = "429" in str(error) or "RateLimit" in type(error).__name__
+            if not is_rate_limit or wait is None:
+                raise
+            logger.warning(f"Research rate-limited (attempt {attempt + 1}); retrying in {wait:.0f}s")
+            await asyncio.sleep(wait)
+    raise RuntimeError("unreachable")
+
 class FallTemplateBot2026(ForecastBot):
     """
     This is the template bot for the Fall 2026 FutureEval Bot Tournament.
@@ -251,7 +265,7 @@ class FallTemplateBot2026(ForecastBot):
                 model="openrouter/google/gemini-3.5-flash-lite",
                 temperature=0.1,
                 extra_body={
-                    "provider": {"only": ["google-ai-studio"], "allow_fallbacks": False},
+                    "provider": {"order": ["google-ai-studio", "google-vertex"], "allow_fallbacks": True},
                     "tools": [{"type": "openrouter:web_search", "parameters": {"engine": "native"}}],
                 },
             )
@@ -267,7 +281,7 @@ class FallTemplateBot2026(ForecastBot):
             prompt = self._get_research_prompt(question, researcher)
 
             if isinstance(researcher, GeneralLlm):
-                research = await researcher.invoke(prompt)
+                research = await _invoke_research_with_retry(researcher, prompt)
             elif (
                 researcher == "asknews/news-summaries"
                 or researcher == "asknews/deep-research/low-depth"
