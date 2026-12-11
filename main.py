@@ -250,6 +250,7 @@ class FallTemplateBot2026(ForecastBot):
     )
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
     _structure_output_validation_samples = 2
+    _binary_format_attempts = 2  # 格式不合時同一票最多問 2 次
 
     @classmethod
     def _llm_config_defaults(cls) -> dict[str, str | GeneralLlm | None]:
@@ -418,10 +419,18 @@ class FallTemplateBot2026(ForecastBot):
         question: BinaryQuestion,
         prompt: str,
     ) -> ReasonedPrediction[float]:
-        reasoning = await self.get_llm("default", "llm").invoke(prompt)
-        logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
-        final_line = _binary_final_line(reasoning)
-        final_answer = _BINARY_FINAL_ANSWER.fullmatch(final_line)
+        # 最後一行格式不合時，同一票重問一次（最多 _binary_format_attempts 次），不直接作廢。
+        for attempt in range(self._binary_format_attempts):
+            reasoning = await self.get_llm("default", "llm").invoke(prompt)
+            logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
+            final_line = _binary_final_line(reasoning)
+            final_answer = _BINARY_FINAL_ANSWER.fullmatch(final_line)
+            if final_answer is not None:
+                break
+            logger.warning(
+                f"Binary final line malformed for URL {question.page_url} "
+                f"(attempt {attempt + 1}/{self._binary_format_attempts})"
+            )
         if final_answer is None:
             raise ValueError("Binary forecast must end with one explicit 'Probability: ZZ%'.")
         percent = float(final_answer[1])
