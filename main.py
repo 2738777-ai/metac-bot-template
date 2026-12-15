@@ -157,16 +157,27 @@ class _PacedOpenRouterReasoner(GeneralLlm):
 
 
 
+
+def _backup_researcher() -> GeneralLlm:
+    """備用研究模型：主研究模型（Gemini）整個掛掉時才用。"""
+    return GeneralLlm(
+        model="openrouter/openai/gpt-4o",
+        temperature=0.1,
+        extra_body={"tools": [{"type": "openrouter:web_search", "parameters": {"engine": "exa"}}]},
+    )
+
 async def _invoke_research_with_retry(researcher: GeneralLlm, prompt: str, waits: tuple[float, ...] = (20.0, 45.0)) -> str:
     """研究模型被上游暫時限流（429）時，等一下再試，最多再試 len(waits) 次。其他錯誤照原樣拋出。"""
     for attempt, wait in enumerate((*waits, None)):
         try:
             return await researcher.invoke(prompt)
         except Exception as error:  # noqa: BLE001
-            is_rate_limit = "429" in str(error) or "RateLimit" in type(error).__name__
-            if not is_rate_limit or wait is None:
+            text = str(error)
+            is_rate_limit = "429" in text or "RateLimit" in type(error).__name__
+            is_upstream_down = any(code in text for code in ("returned 502", "returned 503", "returned 504", '"code":502', '"code":503', '"code":504'))
+            if not (is_rate_limit or is_upstream_down) or wait is None:
                 raise
-            logger.warning(f"Research rate-limited (attempt {attempt + 1}); retrying in {wait:.0f}s")
+            logger.warning(f"Research rate-limited or upstream down (attempt {attempt + 1}); retrying in {wait:.0f}s")
             await asyncio.sleep(wait)
     raise RuntimeError("unreachable")
 
@@ -282,7 +293,13 @@ class FallTemplateBot2026(ForecastBot):
             prompt = self._get_research_prompt(question, researcher)
 
             if isinstance(researcher, GeneralLlm):
-                research = await _invoke_research_with_retry(researcher, prompt)
+                try:
+                    research = await _invoke_research_with_retry(researcher, prompt)
+                except Exception as primary_error:  # noqa: BLE001
+                    # 主研究模型重試後仍失敗：換備用研究模型（同一個網路搜尋工具，改用外部搜尋引擎）再試一次。
+                    # 備用也失敗就照原樣拋出：寧可這題不交（0 分），也不要沒有研究就亂猜。
+                    logger.warning(f"Primary research failed, trying backup researcher: {str(primary_error)[:200]}")
+                    research = await _invoke_research_with_retry(_backup_researcher(), prompt)
             elif (
                 researcher == "asknews/news-summaries"
                 or researcher == "asknews/deep-research/low-depth"
