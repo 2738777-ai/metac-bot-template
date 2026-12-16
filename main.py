@@ -66,6 +66,15 @@ def _binary_final_line(reasoning: str) -> str:
         lines.pop()
     last_line = next((line.strip() for line in reversed(lines) if line.strip()), "")
     last_line = re.sub(r"^(?:[-*+>]|#{1,6}|[0-9]+[.)])\s+", "", last_line)
+    # 模型常寫成「Final answer: "Probability: 40%"」：去掉前面的標籤和結尾句點，機率本身仍要明寫。
+    last_line = re.sub(
+        r"^(?:\*\*)?(?:final\s+answer|answer)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*",
+        "",
+        last_line,
+        flags=re.IGNORECASE,
+    ).strip()
+    if len(last_line) >= 3 and last_line.endswith(".") and last_line[-2] in "\"'`”’」』":
+        last_line = last_line[:-1]
     for opening, closing in ('""', "''", "``", "“”", "‘’", "「」", "『』"):
         if len(last_line) >= 2 and last_line[0] == opening and last_line[-1] == closing:
             last_line = last_line[1:-1].strip()
