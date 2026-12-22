@@ -278,7 +278,9 @@ class FallTemplateBot2026(ForecastBot):
         config = super()._llm_config_defaults()
         reasoner = config["default"]
         if isinstance(reasoner, GeneralLlm) and reasoner.model == "openrouter/openai/gpt-4o":
-            config["default"] = _PacedOpenRouterReasoner(xiaowang_model.pick(reasoner))
+            picked = xiaowang_model.pick(reasoner)
+            # 排隊零件會讓票一張一張等；會思考的模型一票要一分多鐘，換模型時照原廠同時問。
+            config["default"] = _PacedOpenRouterReasoner(reasoner) if picked is reasoner else picked
         researcher = config["researcher"]
         if researcher is not None and GeneralLlm.to_model_name(researcher) == "openrouter/openai/gpt-4o-search-preview":
             # The locked SDK defaults to a retired OpenRouter model. Use the

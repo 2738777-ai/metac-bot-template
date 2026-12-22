@@ -28,13 +28,14 @@ class ModelSwitchTests(unittest.TestCase):
         for value in (None, "", "  "):
             llm = default_llm(value)
             self.assertEqual(llm.model, "openrouter/openai/gpt-4o")
+            self.assertEqual(type(llm).__name__, "_PacedOpenRouterReasoner")
             self.assertEqual(llm.litellm_kwargs["temperature"], 0.3)
             self.assertNotIn("extra_body", llm.litellm_kwargs)
             self.assertNotIn("max_tokens", llm.litellm_kwargs)
 
-    def test_switch_uses_official_high_effort_settings_and_keeps_pacing(self):
+    def test_switch_uses_official_high_effort_settings_and_asks_votes_together(self):
         llm = default_llm("gpt-5.1-high")
-        self.assertEqual(type(llm).__name__, "_PacedOpenRouterReasoner")
+        self.assertEqual(type(llm).__name__, "GeneralLlm")
         self.assertEqual(llm.model, "openrouter/openai/gpt-5.1")
         self.assertEqual(llm.litellm_kwargs["extra_body"], {"reasoning": {"effort": "high"}})
         self.assertEqual(llm.litellm_kwargs["timeout"], 900)
