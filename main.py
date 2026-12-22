@@ -9,6 +9,7 @@ from typing import Literal
 
 import dotenv
 
+import xiaowang_model
 import xiaowang_lens as xw
 import xiaowang_market as xm
 
@@ -277,7 +278,7 @@ class FallTemplateBot2026(ForecastBot):
         config = super()._llm_config_defaults()
         reasoner = config["default"]
         if isinstance(reasoner, GeneralLlm) and reasoner.model == "openrouter/openai/gpt-4o":
-            config["default"] = _PacedOpenRouterReasoner(reasoner)
+            config["default"] = _PacedOpenRouterReasoner(xiaowang_model.pick(reasoner))
         researcher = config["researcher"]
         if researcher is not None and GeneralLlm.to_model_name(researcher) == "openrouter/openai/gpt-4o-search-preview":
             # The locked SDK defaults to a retired OpenRouter model. Use the

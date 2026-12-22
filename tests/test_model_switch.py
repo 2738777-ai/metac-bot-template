@@ -1,0 +1,78 @@
+import asyncio
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("OPENROUTER_API_KEY", "test")
+os.environ.setdefault("METACULUS_TOKEN", "test")
+
+from forecasting_tools import GeneralLlm, MetaculusClient
+
+import xiaowang_model
+import xiaowang_trial
+from main import FallTemplateBot2026
+
+
+def default_llm(value):
+    env = {k: v for k, v in os.environ.items() if k not in ("XIAOWANG_MODEL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")}
+    if value is not None:
+        env["XIAOWANG_MODEL"] = value
+    with patch.dict(os.environ, env, clear=True):
+        return FallTemplateBot2026._llm_config_defaults()["default"]
+
+
+class ModelSwitchTests(unittest.TestCase):
+    def test_unset_or_empty_keeps_the_factory_model_untouched(self):
+        for value in (None, "", "  "):
+            llm = default_llm(value)
+            self.assertEqual(llm.model, "openrouter/openai/gpt-4o")
+            self.assertEqual(llm.litellm_kwargs["temperature"], 0.3)
+            self.assertNotIn("extra_body", llm.litellm_kwargs)
+            self.assertNotIn("max_tokens", llm.litellm_kwargs)
+
+    def test_switch_uses_official_high_effort_settings_and_keeps_pacing(self):
+        llm = default_llm("gpt-5.1-high")
+        self.assertEqual(type(llm).__name__, "_PacedOpenRouterReasoner")
+        self.assertEqual(llm.model, "openrouter/openai/gpt-5.1")
+        self.assertEqual(llm.litellm_kwargs["extra_body"], {"reasoning": {"effort": "high"}})
+        self.assertEqual(llm.litellm_kwargs["timeout"], 900)
+        self.assertIsNone(llm.litellm_kwargs["temperature"])
+
+    def test_a_typo_falls_back_with_a_warning_instead_of_stopping(self):
+        with self.assertLogs("xiaowang_model", "WARNING"):
+            self.assertEqual(default_llm("gpt-5.1-hihg").model, "openrouter/openai/gpt-4o")
+
+
+class TrialTests(unittest.TestCase):
+    def test_every_submission_path_is_blocked(self):
+        names = [n for n in dir(MetaculusClient) if n.startswith(("post_", "_post_"))]
+        saved = {n: MetaculusClient.__dict__[n] for n in names}
+        try:
+            blocked = xiaowang_trial.forbid_submissions()
+            for name in ("post_binary_question_prediction", "post_numeric_question_prediction", "post_multiple_choice_question_prediction", "post_question_comment", "_post_question_prediction"):
+                self.assertIn(name, blocked)
+            for name in blocked:
+                with self.assertRaisesRegex(RuntimeError, "禁止交卷"):
+                    getattr(MetaculusClient(token="x"), name)()
+        finally:
+            for name, value in saved.items():
+                setattr(MetaculusClient, name, value)
+
+    def test_stops_before_the_budget_is_used_up(self):
+        spent, asked = [5.0], []
+
+        class Bot:
+            async def forecast_question(self, question, return_exceptions):
+                asked.append(question.id_of_post)
+                spent[0] += 0.8
+                return RuntimeError("x")
+
+        questions = [SimpleNamespace(id_of_post=i, question_text="q", api_json={}) for i in range(5)]
+        rows = asyncio.run(xiaowang_trial.trial(Bot(), questions, 2.0, usage=lambda: spent[0], settle=0))
+        self.assertEqual(asked, [0, 1])
+        self.assertEqual(len(rows), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
