@@ -7,7 +7,8 @@ from unittest.mock import patch
 os.environ.setdefault("OPENROUTER_API_KEY", "test")
 os.environ.setdefault("METACULUS_TOKEN", "test")
 
-from forecasting_tools import GeneralLlm, MetaculusClient
+import requests
+from forecasting_tools import MetaculusClient
 
 import xiaowang_model
 import xiaowang_trial
@@ -48,6 +49,7 @@ class TrialTests(unittest.TestCase):
     def test_every_submission_path_is_blocked(self):
         names = [n for n in dir(MetaculusClient) if n.startswith(("post_", "_post_"))]
         saved = {n: MetaculusClient.__dict__[n] for n in names}
+        original = requests.sessions.Session.request
         try:
             blocked = xiaowang_trial.forbid_submissions()
             for name in ("post_binary_question_prediction", "post_numeric_question_prediction", "post_multiple_choice_question_prediction", "post_question_comment", "_post_question_prediction"):
@@ -55,7 +57,12 @@ class TrialTests(unittest.TestCase):
             for name in blocked:
                 with self.assertRaisesRegex(RuntimeError, "禁止交卷"):
                     getattr(MetaculusClient(token="x"), name)()
+            self.assertEqual(set(names) - set(blocked), {"_post_json_to_questions_while_handling_groups"})
+            for send in (requests.post, requests.put, requests.patch, requests.delete):
+                with self.assertRaisesRegex(RuntimeError, "禁止交卷"):
+                    send("https://www.metaculus.com/api/questions/forecast/", json=[])
         finally:
+            requests.sessions.Session.request = original
             for name, value in saved.items():
                 setattr(MetaculusClient, name, value)
 

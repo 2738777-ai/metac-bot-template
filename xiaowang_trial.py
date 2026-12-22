@@ -1,6 +1,6 @@
 """只看不交卷：用指定模型回答幾題，量每題真正花多少錢。
 用法：XIAOWANG_MODEL=gpt-5.1-high python xiaowang_trial.py --posts 47049,47050 --max-usd 2
-三道保險：不發布、交卷的函式全部換成會報錯的、花費碰到上限就停。
+保險：不發布、交卷的函式換成會報錯的、任何送往 Metaculus 的資料一律擋、花費碰到上限就停。
 """
 import argparse
 import asyncio
@@ -11,6 +11,7 @@ from forecasting_tools import MetaculusClient, MonetaryCostManager
 
 import xiaowang_model
 
+READ_ONLY = {"_post_json_to_questions_while_handling_groups"}  # 只是把讀回來的題目拆開，不連網
 NEXT_QUESTION_RESERVE = 0.6  # 剩下的錢少於這個數，就不開下一題
 
 
@@ -18,9 +19,17 @@ def forbid_submissions() -> list[str]:
     def blocked(*args, **kwargs):
         raise RuntimeError("試跑禁止交卷或留言")
 
-    names = [n for n in dir(MetaculusClient) if n.startswith(("post_", "_post_"))]
+    names = [n for n in dir(MetaculusClient) if n.startswith(("post_", "_post_")) and n not in READ_ONLY]
     for name in names:
         setattr(MetaculusClient, name, blocked)
+    original = requests.sessions.Session.request
+
+    def guarded(self, method, url, *args, **kwargs):
+        if "metaculus.com" in str(url) and str(method).upper() != "GET":
+            blocked()
+        return original(self, method, url, *args, **kwargs)
+
+    requests.sessions.Session.request = guarded
     return names
 
 
