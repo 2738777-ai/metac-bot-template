@@ -1,0 +1,53 @@
+# 萬用插座（agentic-trust-hub）的真模型實測，借用這個倉庫已有的 OPENROUTER_API_KEY，金鑰不複製到別的倉庫。
+# 只在這個分支推送時跑；不碰小王的任何程式和排程。花費上限 0.9 美元（OpenRouter 回報的實際花費和估高的花費取大者）。
+# 金鑰只給本機翻譯台；被測試的 Claude Code 程式拿不到它。
+name: 萬用插座真模型實測
+
+on:
+  push:
+    branches: [claude/trust-hub-real-model-test]
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 拿萬用插座的實測程式
+        uses: actions/checkout@v4
+        with:
+          repository: 2738777-ai/agentic-trust-hub
+          ref: claude/real-model-test-1223
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 裝 Claude Code 命令列（官方 npm，固定版本）
+        run: npm install -g @anthropic-ai/claude-code@2.1.357 && claude --version
+      - name: 挑最便宜的 Claude Haiku（照 OpenRouter 公開價目）
+        run: |
+          node -e '
+            (async () => {
+              const d = (await (await fetch("https://openrouter.ai/api/v1/models")).json()).data;
+              const h = d.filter(m => /^anthropic\/claude-.*haiku/.test(m.id) && !/:/.test(m.id)).sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+              const m = h[0] ?? d.find(x => x.id === "openai/gpt-4o-mini");
+              const pin = Number(m.pricing.prompt) * 1e6, pout = Number(m.pricing.completion) * 1e6;
+              console.log("模型", m.id, "每百萬字詞 輸入", pin, "輸出", pout);
+              require("fs").appendFileSync(process.env.GITHUB_ENV, `MODELS=${m.id}\nPRICE_IN=${pin * 1.5}\nPRICE_OUT=${pout * 1.5}\n`);
+            })();'
+      - name: 真模型＋真 Claude Code＋動手前掛勾
+        env:
+          UPSTREAM_URL: https://openrouter.ai/api/v1/chat/completions
+          UPSTREAM_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MAX_CALLS: "80"
+          BUDGET_USD: "0.9"
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          node tools/真模型掛勾實測.mjs "$RUNNER_TEMP/out/掛勾真模型實測紀錄.json"
+      - name: 留下紀錄
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 萬用插座真模型實測紀錄
+          path: ${{ runner.temp }}/out
