@@ -8,6 +8,7 @@ from time import monotonic, time
 from typing import Literal
 
 import dotenv
+from pydantic import BaseModel
 
 import xiaowang_lens as xw
 import xiaowang_market as xm
@@ -40,6 +41,7 @@ from forecasting_tools import (
     PredictionTypes,
     PredictionAffirmed,
     BinaryPrediction,
+    PredictedOption,
     PredictedOptionList,
     ReasonedPrediction,
     SmartSearcher,
@@ -90,6 +92,31 @@ def _is_confirmed_unanswered(question: MetaculusQuestion) -> bool:
         question.already_forecasted is False
         and isinstance(forecasts, dict)
         and forecasts.get("history") == []
+    )
+
+
+class _RawOption(BaseModel):
+    option_name: str
+    probability: float
+
+
+class _RawOptionList(BaseModel):
+    predicted_options: list[_RawOption]
+
+
+def _percent_options_to_list(raw: "_RawOptionList") -> PredictedOptionList:
+    """Turn option probabilities written as percentages (sum near 100) into decimals."""
+    values = [option.probability for option in raw.predicted_options]
+    if not values or min(values) < 0 or max(values) <= 1:
+        raise ValueError("Fallback parse is not a percentage list.")
+    total = math.fsum(values)
+    if not 99 <= total <= 101:
+        raise ValueError(f"Percentages sum to {total}, not about 100.")
+    return PredictedOptionList(
+        predicted_options=[
+            PredictedOption(option_name=option.option_name, probability=option.probability / 100)
+            for option in raw.predicted_options
+        ]
     )
 
 
@@ -558,18 +585,32 @@ class FallTemplateBot2026(ForecastBot):
 
             The text you are parsing may prepend these options with some variation of "Option" which you should remove if not part of the option names I just gave you.
             Additionally, you may sometimes need to parse a 0% probability. Please do not skip options with 0% but rather make it an entry in your final list with 0% probability.
+            Write every probability as a decimal between 0 and 1 (for example, 35% is 0.35), never as a percentage number.
             {self._create_resolved_question_parsing_message()}
             """
         )
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
-        predicted_option_list: PredictedOptionList = await structure_output(
-            text_to_structure=reasoning,
-            output_type=PredictedOptionList,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-            additional_instructions=parsing_instructions,
-        )
+        try:
+            predicted_option_list: PredictedOptionList = await structure_output(
+                text_to_structure=reasoning,
+                output_type=PredictedOptionList,
+                model=self.get_llm("parser", "llm"),
+                num_validation_samples=self._structure_output_validation_samples,
+                additional_instructions=parsing_instructions,
+            )
+        except Exception as error:
+            # The parser sometimes copies "50%" as 50. Re-read once without the
+            # 0-1 bound and convert only when the numbers clearly are percentages.
+            logger.warning(f"Multiple-choice parse failed, retrying as percentages: {error}")
+            raw = await structure_output(
+                text_to_structure=reasoning,
+                output_type=_RawOptionList,
+                model=self.get_llm("parser", "llm"),
+                num_validation_samples=self._structure_output_validation_samples,
+                additional_instructions=parsing_instructions,
+            )
+            predicted_option_list = _percent_options_to_list(raw)
         if xw.enabled():
             options = predicted_option_list.predicted_options
             if sorted(option.option_name for option in options) != sorted(question.options):
