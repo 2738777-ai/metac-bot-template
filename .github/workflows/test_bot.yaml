@@ -31,7 +31,8 @@ on:
 
 # Add concurrency group to prevent parallel runs
 concurrency:
-  group: ${{ github.workflow }}
+  # 試跑和正式小王排同一條隊，不會同時花錢
+  group: ${{ inputs.area == 'model-trial' && '小王正式預測（主賽＋小比賽）' || github.workflow }}
   cancel-in-progress: false
 
 

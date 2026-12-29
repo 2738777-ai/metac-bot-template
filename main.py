@@ -10,6 +10,7 @@ from typing import Literal
 import dotenv
 from pydantic import BaseModel
 
+import xiaowang_budget
 import xiaowang_model
 import xiaowang_lens as xw
 import xiaowang_market as xm
@@ -354,11 +355,14 @@ class FallTemplateBot2026(ForecastBot):
             )
         return config
 
+    async def _run_individual_question(self, question):
+        async with xiaowang_model.question_budget():
+            return await super()._run_individual_question(question)
+
     ##################################### RESEARCH #####################################
 
     async def run_research(self, question: MetaculusQuestion) -> str:
         async with self._concurrency_limiter:
-            await xiaowang_model.ensure_question_fits()
             research = ""
             researcher = self.get_llm("researcher")
 
@@ -1215,6 +1219,8 @@ if __name__ == "__main__":
             )
         ]
 
+    if xiaowang_model.chosen() in xiaowang_model.PRESETS:
+        print(asyncio.run(xiaowang_budget.gate().settle()))
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,

@@ -1,27 +1,36 @@
 """錢閘：只在換模型時啟用。沒換模型時完全不碰。
 
+兩道牆
+甲（硬牆）供應商那把金鑰的每日上限。所有程式共用同一把金鑰，只有供應商看得到全部花費。
+  金鑰沒設每日上限、或上限超過 5 美元，就一毛都不花。
+乙（軟牆）這裡的帳本，每日 4 美元。目的是早點停，不要錢花了卻交不出卷。
+
 法典
-1 每次呼叫作答模型前，先把這一次的最高可能費用扣住；扣不下就不呼叫。
-2 有收據才退差額；沒收據（失敗、逾時、看不懂）就當作花了最高價。
-3 讀不到帳單就不花錢。
-4 開新題前要留得下整題的每一票，才去做研究，免得錢花了又交不出卷。
-每日上限以世界時零點換日（台灣早上八點），帳單含這把金鑰的所有花費。
-研究與解析用的小模型不經過這裡，每題另外預留 SIDE_USD。
+1 每次呼叫任何模型（研究、備援、作答、解析、重問）前，先扣住這次的費用；扣不下就不呼叫。
+2 有收據才退差額，收據和自己算的取高的；沒收據就當作花掉扣住的錢。
+3 每開一題前重讀帳單；讀不到、數字不合理，就不花錢。
+4 一題一題做，每題有自己的錢包；退款先回這題的錢包，做完把沒用到的還回去。
+5 帳單沒追上收據時，明講「還沒結清」，不當作結清。
+每日上限以世界時零點換日（台灣早上八點）。
 """
 import asyncio
+import contextlib
+import contextvars
 import math
 import os
+import weakref
 
 import requests
 
 DEFAULT_DAILY_USD = 4.0
 MAX_DAILY_USD = 5.0
-PROMPT_TOKEN_CAP = 40_000  # 估最高價用：提示再長也算這麼多
-SIDE_USD = 0.05
+QUESTION_PROMPT_TOKENS = 40_000  # 開題時估每票的提示長度；真正送出時照實際長度扣
+SIDE_CALL_USD = 0.05  # 研究、解析等小模型，每次先扣這麼多
+SIDE_USD = 0.10  # 開題時替小模型留的錢
 
 
 class BudgetStop(RuntimeError):
-    """錢不夠，這次不呼叫模型。"""
+    """錢不夠或帳單不可信，這次不呼叫模型。"""
 
 
 def daily_limit() -> float:
@@ -45,44 +54,107 @@ def key_bill() -> dict:
     return reply.json()["data"]
 
 
-def spent_today() -> float:
-    return float(key_bill()["usage_daily"])
+def _money(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise BudgetStop("帳單數字不合理，不花錢")
+    return float(value)
+
+
+class Wallet:
+    def __init__(self, left: float):
+        self.left = left
+
+
+_wallet: contextvars.ContextVar = contextvars.ContextVar("xiaowang_wallet", default=None)
 
 
 class Gate:
-    def __init__(self, limit=daily_limit, read_spent=spent_today):
-        self._limit, self._read, self._start, self.held, self.pledged = limit, read_spent, None, 0.0, 0.0
+    def __init__(self, limit=daily_limit, read_bill=key_bill, run_limit: float = math.inf):
+        self._limit, self._read, self._run_limit = limit, read_bill, run_limit
+        self._start = None
+        self._today = self._provider_left = 0.0
+        self.booked = 0.0  # 這次執行：已扣住或已花的錢
+        self.receipts = 0.0  # 其中有收據的部分
+        self.reserved = 0.0  # 錢包裡還沒動的錢
+        self._locks = weakref.WeakKeyDictionary()
+
+    def refresh(self) -> None:
+        try:
+            bill = self._read()
+            today, cap, left, reset = (bill[k] for k in ("usage_daily", "limit", "limit_remaining", "limit_reset"))
+        except Exception as error:
+            raise BudgetStop(f"讀不到帳單，不花錢：{type(error).__name__}") from None
+        if cap is None or reset != "daily" or _money(cap) > MAX_DAILY_USD:
+            raise BudgetStop(f"金鑰必須在供應商那邊設每日上限，最多 {MAX_DAILY_USD:.0f} 美元，不花錢")
+        self._today, self._provider_left = _money(today), _money(left)
+        if self._start is None:
+            self._start = self._today
 
     def room(self) -> float:
+        """帳單可能晚到，別的程式也可能在花：兩種算法取花得多的那個。"""
         if self._start is None:
-            try:
-                start = float(self._read())
-            except Exception as error:
-                raise BudgetStop(f"讀不到帳單，不花錢：{type(error).__name__}") from None
-            if not math.isfinite(start) or start < 0:
-                raise BudgetStop("帳單數字不合理，不花錢")
-            self._start = start
-        return self._limit() - self._start - self.held - self.pledged
+            self.refresh()
+        spent = max(self._start + self.booked, self._today)
+        return min(self._limit() - spent, self._run_limit - self.booked, self._provider_left) - self.reserved
 
     def hold(self, usd: float) -> None:
+        wallet = _wallet.get()
         room = self.room()
-        kept = min(self.pledged, usd)  # 先用開題時留好的錢
-        if not usd > 0 or usd - kept > room + 1e-9:
-            raise BudgetStop(f"今天剩 {max(room, 0):.2f} 美元可用，這次最多要 {usd:.2f}，停")
-        self.pledged -= kept
-        self.held += usd
-
-    def pledge(self, usd: float) -> None:
-        """開題時先把整題的票錢留好，別題不能搶。"""
-        room = self.room()
-        if usd > room + 1e-9:
-            raise BudgetStop(f"今天剩 {max(room, 0):.2f} 美元可用，一題最多要 {usd:.2f}，這題先不做")
-        self.pledged += usd
+        kept = min(wallet.left, usd) if wallet else 0.0
+        if not (math.isfinite(usd) and usd > 0) or usd - kept > room + 1e-9:
+            raise BudgetStop(f"剩 {max(room, 0) + kept:.2f} 美元可用，這次最多要 {usd:.2f}，停")
+        if wallet:
+            wallet.left -= kept
+            self.reserved -= kept
+        self.booked += usd
 
     def refund(self, held: float, actual) -> None:
-        """有合理收據才退差額；實際比扣住的還多時照實補記。"""
-        if isinstance(actual, (int, float)) and math.isfinite(actual) and actual > 0:
-            self.held += actual - held
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)) or not math.isfinite(actual) or actual <= 0:
+            return  # 沒有可信收據：扣住的錢當作花掉
+        self.booked += actual - held
+        self.receipts += actual
+        wallet = _wallet.get()
+        if wallet and actual < held:
+            wallet.left += held - actual
+            self.reserved += held - actual
+
+    @contextlib.asynccontextmanager
+    async def question(self, usd: float):
+        """一題一題排隊；整題的錢留得下才開始，做完把沒用到的還回去。"""
+        lock = self._locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+        async with lock:
+            await asyncio.to_thread(self.refresh)
+            room = self.room()
+            if usd > room + 1e-9:
+                raise BudgetStop(f"剩 {max(room, 0):.2f} 美元可用，一題最多要 {usd:.2f}，這題先不做")
+            wallet = Wallet(usd)
+            self.reserved += usd
+            token = _wallet.set(wallet)
+            try:
+                yield
+            finally:
+                _wallet.reset(token)
+                self.reserved -= wallet.left
+                wallet.left = 0.0
+
+    async def settle(self, pause: float = 15.0, checks: int = 8) -> str:
+        """等帳單追上收據再結束，讓下一個程式讀到新的數字。追不上就明講。"""
+        if self._start is None or not self.booked:
+            return "錢閘：這次沒有花錢。"
+        for step in range(checks + 1):
+            if step:
+                await asyncio.sleep(pause)
+            try:
+                await asyncio.to_thread(self.refresh)
+            except BudgetStop:
+                continue
+            if self._today - self._start >= self.receipts - 0.001:
+                break
+        billed = self._today - self._start
+        unknown = self.booked - self.receipts
+        done = billed >= self.receipts - 0.001 and unknown < 0.001
+        return (f"錢閘：帳單增加 {billed:.4f}｜收據合計 {self.receipts:.4f}｜沒收據、先當作花掉 {unknown:.4f} 美元｜"
+                + ("帳單已追上收據" if done else "還沒結清"))
 
 
 _gate = Gate()
@@ -95,10 +167,3 @@ def gate() -> Gate:
 def use(new_gate: Gate) -> None:
     global _gate
     _gate = new_gate
-
-
-async def ensure_question_fits(call_usd: float, votes: int) -> None:
-    """開新題：整題的票錢留得下才放行，並把研究與解析的小錢記上。"""
-    await asyncio.to_thread(_gate.room)  # 第一次會連網讀帳單，不要卡住別題
-    _gate.pledge(call_usd * votes + SIDE_USD)
-    _gate.hold(SIDE_USD)

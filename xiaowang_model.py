@@ -3,6 +3,7 @@
 max_tokens 和 GLM 的等待秒數不是官方設定，是我們加的保險：一票最多寫這麼多字、等這麼久。
 glm-5.3 已拿掉：2026-12-29 試跑一題扣 0.38 美元，而且五票有一票被字數上限切斷。
 """
+import contextlib
 import logging
 import os
 
@@ -18,20 +19,6 @@ SWITCHED_VOTES = 3  # 換模型時每題問 3 次：花費約少四成；官方�
 
 class CompleteAnswerLlm(GeneralLlm):
     """套件遇到「只有思考、沒有答案」時，會拿想到一半的草稿當答案。這裡改成算失敗並重問。"""
-
-    async def _call_litellm(self, prompt):
-        """每一次真的送出去（含重問）都先過錢閘。"""
-        held = max_call_usd(self.model)
-        xiaowang_budget.gate().hold(held)
-        response = await super()._call_litellm(prompt)
-        usage = getattr(response, "usage", None)
-        price_in, price_out = PRICES[self.model]
-        try:
-            actual = (usage.prompt_tokens * price_in + usage.completion_tokens * price_out) / 1e6
-        except (AttributeError, TypeError):
-            actual = None
-        xiaowang_budget.gate().refund(held, actual)
-        return response
 
     def _answer_from_reasoning_content(self, message):
         logger.warning(f"{self.model} 沒寫出答案（可能想太久被切斷），這一票不算")
@@ -63,10 +50,10 @@ PRICES = {  # 每百萬字元單位的美元：輸入、輸出（OpenRouter 標�
 }
 
 
-def max_call_usd(model: str) -> float:
+def max_call_usd(model: str, prompt_tokens: int = xiaowang_budget.QUESTION_PROMPT_TOKENS) -> float:
     cap = next(p["max_tokens"] for p in PRESETS.values() if p["model"] == model)
     price_in, price_out = PRICES[model]
-    return (xiaowang_budget.PROMPT_TOKEN_CAP * price_in + cap * price_out) / 1e6
+    return (prompt_tokens * price_in + cap * price_out) / 1e6
 
 
 def chosen() -> str:
@@ -89,7 +76,51 @@ def votes() -> int:
     return SWITCHED_VOTES if chosen() in PRESETS else FACTORY_VOTES
 
 
-async def ensure_question_fits() -> None:
-    """換模型時，開新題前先確認錢夠做完整題；沒換模型就什麼都不做。"""
-    if chosen() in PRESETS:
-        await xiaowang_budget.ensure_question_fits(max_call_usd(PRESETS[chosen()]["model"]), votes())
+@contextlib.asynccontextmanager
+async def question_budget():
+    """換模型時：一題一題做，整題的錢留得下才開始。沒換模型就什麼都不做。"""
+    if chosen() not in PRESETS:
+        yield
+        return
+    usd = max_call_usd(PRESETS[chosen()]["model"]) * votes() + xiaowang_budget.SIDE_USD
+    async with xiaowang_budget.gate().question(usd):
+        yield
+
+
+def _prompt_bytes(llm: GeneralLlm, prompt) -> int:
+    """提示長度的上界：一個字元單位至少佔一個位元組，另加外框 1000。"""
+    return len(str(llm.model_input_to_message(prompt)).encode()) + 1000
+
+
+def _receipt(model: str, response):
+    """回應裡的實際扣款，和照標價算的，取高的。都沒有就回傳 None。"""
+    usage = getattr(response, "usage", None)
+    found = []
+    cost = getattr(usage, "cost", None)
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0:
+        found.append(float(cost))
+    if model in PRICES:
+        try:
+            price_in, price_out = PRICES[model]
+            found.append((usage.prompt_tokens * price_in + usage.completion_tokens * price_out) / 1e6)
+        except (AttributeError, TypeError):
+            return None
+    return max(found) if found else None
+
+
+_send = GeneralLlm._call_litellm
+
+
+async def _guarded_send(self, prompt):
+    """所有模型呼叫真正送出去的唯一出口。換模型時，每一次（含研究、解析、重問）都先過錢閘。"""
+    if chosen() not in PRESETS:
+        return await _send(self, prompt)
+    gate = xiaowang_budget.gate()
+    held = max_call_usd(self.model, _prompt_bytes(self, prompt)) if self.model in PRICES else xiaowang_budget.SIDE_CALL_USD
+    gate.hold(held)
+    response = await _send(self, prompt)
+    gate.refund(held, _receipt(self.model, response))
+    return response
+
+
+GeneralLlm._call_litellm = _guarded_send
