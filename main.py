@@ -419,6 +419,8 @@ class FallTemplateBot2026(ForecastBot):
             To be a great assistant, you generate a concise but detailed rundown of the most relevant news, including if the question would resolve Yes or No based on current information.
             You do not produce forecasts yourself.
 
+            Today is {datetime.now().strftime("%Y-%m-%d")}.
+
             Question:
             {question.question_text}
 
