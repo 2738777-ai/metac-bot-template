@@ -1,0 +1,18 @@
+test_budget (__main__.Tests.test_budget) ... ok
+test_equal (__main__.Tests.test_equal) ... ok
+test_invalid (__main__.Tests.test_invalid) ... ok
+test_material (__main__.Tests.test_material) ... ok
+test_pilot (__main__.Tests.test_pilot) ... ok
+test_receipts (__main__.Tests.test_receipts) ... ok
+test_reverse (__main__.Tests.test_reverse) ... ok
+test_rounding (__main__.Tests.test_rounding) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.795s
+
+OK
+320 requests verified 50c17aabae2b43b2c950054b453ab9abcd66e21bd68b5c3e8dfecebd63b3d0a8
+Prompt UTF-8 bytes, total/minimum/maximum 1130890 1558 4706
+Hypothetical per request: UTF-8 byte count + 256 input tokens, 4000 output, USD 0.10/0.50 per million, zero extras.
+Scenario USD, first 20 / next 300 / all 0.0474460 0.7138350 0.7612810
+NOT authorized. Actual prices and token limits must be verified separately. No API calls.

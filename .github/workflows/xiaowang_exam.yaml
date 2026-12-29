@@ -1,0 +1,94 @@
+name: 小王考場（舊題對照考，不交卷）
+run-name: 小王考場｜${{ github.event_name == 'workflow_dispatch' && inputs.mode || '離線測試' }}
+
+on:
+  pull_request:
+    paths: ["exam/**", ".github/workflows/xiaowang_exam.yaml"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '假回應＝0 元；只查價＝0 元；付費＝真的扣款，只能考一次'
+        type: choice
+        default: 假回應
+        options: [假回應, 只查價, 付費]
+      approved_usd:
+        description: '核准上限（美元，最多 1）。假回應不用填'
+        default: '0'
+        type: string
+      confirm:
+        description: '付費時要親手打：同意扣款'
+        default: ''
+        type: string
+
+concurrency:
+  group: xiaowang-exam
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  offline: # 不碰任何金鑰
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - run: cd exam && sha256sum -c SHA256SUMS && python teacher/test.py && python test_execute.py
+      - run: python exam/execute.py --out "$RUNNER_TEMP/fake"
+
+  paid:
+    needs: offline
+    if: github.event_name == 'workflow_dispatch' && inputs.mode != '假回應' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.1"
+      - run: uv sync --locked
+      - name: 開考前檢查單價和額度（0 元）
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          APPROVED: ${{ inputs.approved_usd }}
+        run: uv run python exam/execute.py --preflight --approved-usd "$APPROVED"
+      - name: 確認有打「同意扣款」，而且以前沒考過
+        if: inputs.mode == '付費'
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$CONFIRM" == "同意扣款" ]] || { echo "沒有打「同意扣款」，停。0 元。"; exit 1; }
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=exam-paid-started" --jq .total_count)
+          [[ "$n" == "0" ]] || { echo "已經付費考過一次，不能重考。0 元。"; exit 1; }
+          echo "run $GITHUB_RUN_ID" > "$RUNNER_TEMP/started.txt"
+      - name: 先掛上「已開考」的牌子，再扣款
+        if: inputs.mode == '付費'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exam-paid-started
+          path: ${{ runner.temp }}/started.txt
+          if-no-files-found: error
+          retention-days: 90
+      - name: 付費作答
+        if: inputs.mode == '付費'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          APPROVED: ${{ inputs.approved_usd }}
+        run: uv run python exam/execute.py --real --approved-usd "$APPROVED" --out "$RUNNER_TEMP/exam"
+      - name: 保存封存結果
+        if: always() && inputs.mode == '付費'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exam-paid-result
+          path: ${{ runner.temp }}/exam
+          retention-days: 90
