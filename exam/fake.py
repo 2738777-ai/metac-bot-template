@@ -1,4 +1,6 @@
-"""假的模型：離線、固定種子。會故意混進幾張壞票，讓整條流程真的被考到。"""
+"""假的模型：離線、固定種子。會故意混進幾張壞票，讓整條流程真的被考到。
+special[第幾次發送] = 回應，或 例外，或 (回應或例外, 偷偷扣的錢)。billed 是「真正被扣的錢」，執行器看不到。
+"""
 import json, random
 
 
@@ -12,39 +14,31 @@ def good(arm, rng):
 
 def reply(answer, *, cost=.0013, finish="stop", model="openai/gpt-6-luna-20260922", provider="OpenAI", **more):
     text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
-    return 200, dict(dict(id="假", model=model, provider=provider, choices=[dict(finish_reason=finish, message=dict(content=text))], usage=dict(cost=cost, is_byok=False)), **more)
+    return 200, dict(dict(model=model, provider=provider, choices=[dict(finish_reason=finish, message=dict(content=text))], usage=dict(cost=cost, is_byok=False)), **more), None
 
 
 class Fake:
     def __init__(self, special=None):
-        self.n, self.rng, self.special, self.seen = 0, random.Random(5), special or {}, []
-        self.billed, self.others = 0, {}  # 真正被扣的錢；別人（正式小王）同時用掉的錢
-
-    def meter(self):
-        from decimal import Decimal as D
-        return D(str(round(self.billed, 9))) + D(str(self.others.get(self.n, 0)))
+        self.n, self.rng, self.special, self.seen, self.billed = 0, random.Random(5), special or {}, [], 0
 
     def __call__(self, body):
         self.n += 1
         self.seen.append(body)
-        x = self.answer(body)
-        if isinstance(x, tuple) and len(x) == 3:  # (狀態碼或例外, 物件, 偷偷扣的錢)
-            self.billed += x[2]
-            x = x[0] if isinstance(x[0], Exception) else x[:2]
-        elif not isinstance(x, Exception):
-            try:
-                c = x[1]["usage"]["cost"]
-                self.billed += c if type(c) in (int, float) and c > 0 else 0
-            except (KeyError, TypeError):
-                pass
+        x, secret = self.special.get(self.n), None
+        if x is None:
+            arm = "B" if "Stress-test" in body["messages"][0]["content"] else "A"
+            broken = not self.special and self.n in (7, 90, 171, 300)
+            x = reply("不是 JSON", cost=.0025, finish="length" if self.n == 7 else "stop") if broken else reply(good(arm, self.rng))
+        elif isinstance(x, tuple) and len(x) == 2:
+            x, secret = x
         if isinstance(x, Exception):
+            self.billed += secret or 0
             raise x
-        return x
-
-    def answer(self, body):
-        if self.n in self.special:
-            return self.special[self.n]
-        arm = "B" if "Stress-test" in body["messages"][0]["content"] else "A"
-        if not self.special and self.n in (7, 90, 171, 300):
-            return reply("不是 JSON", cost=.0025, finish="length" if self.n == 7 else "stop")
-        return reply(good(arm, self.rng))
+        status, answer, wait = x
+        if status == 200 and isinstance(answer, dict):
+            answer = dict({"id": f"假-{self.n}"}, **answer)  # 每張收據編號不同
+        if secret is None:
+            c = ((answer or {}).get("usage") or {}).get("cost")
+            secret = c if type(c) in (int, float) and c > 0 else 0
+        self.billed += secret
+        return status, answer, wait

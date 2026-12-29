@@ -1,27 +1,28 @@
 """小王同模型對照考：付費執行器。預設假回應，不連網、不扣款。
 
-生命週期法典（引擎只能照這張表走；不在表上的轉換一律停）
-  未送 --預留--> 已預留   先把這份的最高費用記進帳，才准送出
-  已預留 --收據完整--> 已結帳   好票、壞票都照實扣款；壞票不補、不重抽
-  已預留 --確定沒受理(429)--> 未送   沒有產生答案也沒有扣款，等一下再送同一份
-  已預留 --查無扣款--> 未送   伺服器出錯或斷線：等一陣子，用金鑰的累計用量證明沒扣款，才准重送同一份
-                        斷線的帳可能晚到，所以重送前先把那份的最高費用當成已花掉
-                        同一份最多送 3 次，整場最多重送 15 次
-  已預留 --其他任何情況--> 帳不明   整場停止，預留金額當成已花掉
+生命週期法典。單位是「每一次發送」，不是每一份考卷；引擎只能照這張表走。
+  未送 --預留--> 已預留      先記下最高費用，才准送出
+  已預留 --收據--> 已結帳    好票、壞票都照實扣；壞票不補、不重抽
+  已預留 --沒收據--> 未結    斷線、限流、伺服器出錯：一律當成已扣最高價，永遠不退回
 紅線
-  核准額沒填就是 0；最多 1 美元。每份最多結帳一次。帳不明就停。前 20 份壞票超過 1 張就停。
+  1. 每次送出前：已付＋所有未結＋剩下全部考卷的最高價，不得超過核准額。
+     所以就算每一次沒收據的發送都真的被扣款，也不會超過核准額。
+  2. 不用金鑰累計用量推論「這次沒扣錢」。
+  3. 沒收據時可以重送同一份（還沒看到任何答案，不算重抽）；同一份最多送 3 次，整場最多重送 15 次。
+  4. 帳看不懂、收據編號缺少或重複、模型或供應商變了：停。
+  5. 停考的批次不會產生 responses.jsonl，計分器無從計分。
 """
-import argparse, base64, gzip, hashlib, json, os, re, sys, time
+import argparse, hashlib, json, os, re, sys, time
 from decimal import Decimal as D
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "runner"))
-from budget import allow
+from budget import allow  # 只用來算每份的最高價
 from candidate import stress, validate, verified
 from pilot import MODEL, check, pairs
 
-LAW = {("未送", "預留"): "已預留", ("已預留", "收據"): "已結帳", ("已預留", "未受理"): "未送", ("已預留", "查無扣款"): "未送", ("已預留", "不明"): "帳不明"}
+LAW = {("未送", "預留"): "已預留", ("已預留", "收據"): "已結帳", ("已預留", "沒收據"): "未結"}
 OUTPUT_CAP = 5000            # 含推理
 PRICE_CAP = (D("0.125"), D("0.50"))  # 每百萬字元單位；輸入取「一般」和「快取寫入」較貴的那個
 KEEP_FOR_XIAOWANG = D(1)     # 同一把金鑰至少留 1 美元額度給正式小王
@@ -70,25 +71,26 @@ def read_answer(body):
 class Ledger:
     def __init__(self, approved, log):
         self.approved, self.log = D(str(approved)), log
-        self.spent = self.reserved = D(0)
-        self.state = {}
+        self.paid, self.sends = D(0), {}  # 編號 -> [狀態, 最高價]
 
-    def move(self, ticket, event, amount=D(0)):
-        old = self.state.get(ticket, "未送")
+    @property
+    def unsettled(self):
+        return sum((most for state, most in self.sends.values() if state != "已結帳"), D(0))
+
+    @property
+    def spent(self):
+        return self.paid + self.unsettled  # 保守：未結的全部當成已扣
+
+    def move(self, send_id, event, amount=D(0), **more):
+        old = self.sends.get(send_id, ["未送", D(0)])[0]
         if (old, event) not in LAW:
             raise Stop(f"法典不准：{old} 不能{event}")
         if event == "預留":
-            self.reserved += amount
+            self.sends[send_id] = ["未送", amount]
         elif event == "收據":
-            self.reserved, self.spent = D(0), self.spent + amount
-        elif event == "未受理":
-            self.reserved = D(0)
-        elif event == "查無扣款":
-            self.reserved, self.spent = D(0), self.spent + amount
-        elif event == "不明":
-            self.reserved, self.spent = D(0), self.spent + self.reserved
-        self.state[ticket] = LAW[old, event]
-        self.log(dict(ticket_sha=ticket, event=event, usd=str(amount), spent=str(self.spent)))
+            self.paid += amount
+        self.sends[send_id][0] = LAW[old, event]
+        self.log(dict(send=send_id, event=event, usd=str(amount), paid=str(self.paid), unsettled=str(self.unsettled), **more))
 
 
 def bound(prompt, prices):
@@ -100,78 +102,58 @@ def upper(prompt, prices):
     return allow(approved=0, spent=0, reserved=0, **bound(prompt, prices))[1]
 
 
-def not_billed(meter, before, last, wait, sleep):
-    """等一下再看累計用量：沒變，或只多了上一份晚到的帳，才算證明沒扣款。看不到、對不上都不算。"""
-    sleep(wait)
-    try:
-        grown = meter() - before
-    except Exception:
-        return False
-    return any(abs(grown - x) < D("0.0000001") for x in (D(0), last))
-
-
-def run(papers, approved, prices, send, log, meter, sleep=time.sleep):
-    """回傳 (收據, 帳, 停止原因)。send(body) 回傳 (狀態碼, 物件) 或丟出例外；meter() 回傳金鑰累計用量。"""
-    book, receipts, versions = Ledger(approved, log), [], set()
-    last, resent = D(0), 0
+def run(papers, approved, prices, send, log, sleep=time.sleep):
+    """回傳 (收據, 帳, 停止原因)。send(body) 回傳 (狀態碼, 物件, 建議等幾秒) 或丟出例外。"""
+    book, receipts, versions, generations = Ledger(approved, log), [], set(), set()
     try:
         if any(p <= 0 or p > cap for p, cap in zip(prices, PRICE_CAP)):
             raise Stop(f"單價和核准時不同：{prices}")
-        rest = sum(upper(q["prompt"], prices) for q in papers)
-        if not 0 < book.approved <= 1 or rest > book.approved:
-            raise Stop(f"沒有核准，或核准額不夠：最高要 {rest}，核准 {book.approved}")
+        if not 0 < book.approved <= 1:
+            raise Stop(f"沒有核准，或核准額不對：{book.approved}")
+        left, resent = sum(upper(q["prompt"], prices) for q in papers), 0
         for n, q in enumerate(papers, 1):
-            ticket, most = q["ticket_sha"], upper(q["prompt"], prices)
-            for attempt in range(3):
-                if not allow(approved=book.approved, spent=book.spent, reserved=book.reserved, **bound(q["prompt"], prices))[0]:
-                    raise Stop("扣款煞車：再送一份可能超過核准額")
-                if attempt:
+            most = upper(q["prompt"], prices)
+            for attempt in range(1, 4):
+                if book.spent + left > book.approved:
+                    raise Stop(f"扣款煞車：已付 {book.paid}＋未結 {book.unsettled}＋剩下最高 {left}，超過核准 {book.approved}")
+                if attempt > 1:
                     resent += 1
                     if resent > 15:
                         raise Stop("整場重送超過 15 次")
+                sid = f"{n}-{attempt}"
+                book.move(sid, "預留", most, ticket_sha=q["ticket_sha"])
                 try:
-                    before = meter()
-                except Exception as e:
-                    raise Stop(f"看不到金鑰用量，不敢再送：{type(e).__name__}") from e
-                book.move(ticket, "預留", most)
-                try:
-                    status, body = send(request_body(q["prompt"]))
+                    status, body, wait = send(request_body(q["prompt"]))
                 except Exception as e:  # 斷線、逾時
-                    log(dict(ticket_sha=ticket, event="斷線", kind=type(e).__name__))
-                    if not_billed(meter, before, last, 180, sleep):
-                        book.move(ticket, "查無扣款", most)
-                        continue
-                    book.move(ticket, "不明")
-                    raise Stop(f"第 {n} 份連線中斷，帳不明：{type(e).__name__}") from e
-                log(dict(ticket_sha=ticket, event="原始回應", status=status, body=body))
-                trace = type(body) is dict and (body.get("usage") or body.get("id"))
-                if status == 429 and not trace:
-                    book.move(ticket, "未受理")
-                    sleep(20 * (attempt + 1))
-                    continue
-                if status >= 500 and not trace and not_billed(meter, before, last, 60, sleep):
-                    book.move(ticket, "查無扣款")
-                    continue
-                break
+                    status, body, wait = None, dict(error=type(e).__name__), None
+                log(dict(send=sid, event="原始回應", status=status, body=body))
+                if status == 200:
+                    break
+                book.move(sid, "沒收據")
+                if status is not None and status != 429 and status < 500:
+                    raise Stop(f"第 {n} 份被拒絕（狀態 {status}），重送也沒用")
+                sleep(min(300, max(20 * attempt, wait or 0)))
             else:
-                raise Stop(f"第 {n} 份連送 3 次都沒成功")
+                raise Stop(f"第 {n} 份連送 3 次都沒收據")
             try:
-                usage = body["usage"]
+                usage, generation = body["usage"], body["id"]
                 cost = money(usage["cost"])
-                if status != 200 or usage.get("is_byok"):
-                    raise ValueError("狀態或計費方式不對")
-            except (KeyError, TypeError, ValueError) as e:
-                book.move(ticket, "不明")
-                raise Stop(f"第 {n} 份帳不明（狀態 {status}）") from e
-            book.move(ticket, "收據", cost)
-            last = cost
+                if usage.get("is_byok") or type(generation) is not str or not generation or generation in generations:
+                    raise ValueError("計費方式不對，或收據編號缺少、重複")
+            except (KeyError, TypeError, ValueError, AttributeError) as e:
+                book.move(sid, "沒收據")
+                raise Stop(f"第 {n} 份的收據看不懂：{e}") from e
+            generations.add(generation)
+            book.move(sid, "收據", cost)
+            left -= most
             receipts.append(dict({k: q[k] for k in ("id", "arm", "rep", "sha", "ticket_sha")}, model=MODEL, settings=SETTINGS_ID,
-                                 usd=str(cost), answer=read_answer(body), served_model=body.get("model"), provider=body.get("provider"), generation=body.get("id")))
-            versions.add(body.get("model"))
+                                 usd=str(cost), answer=read_answer(body), served_model=body.get("model"), provider=body.get("provider"), generation=generation, send=sid))
+            log(dict(receipts[-1], event="作答"))
+            versions.add(str(body.get("model")))
             if cost > most:
                 raise Stop(f"第 {n} 份實扣 {cost} 超過事先算的上限 {most}")
             if len(versions) != 1 or not MODEL_OK.fullmatch(str(body.get("model"))) or str(body.get("provider")).lower() != "openai":
-                raise Stop(f"模型或供應商變了：{sorted(map(str, versions))}、{body.get('provider')}")
+                raise Stop(f"模型或供應商變了：{sorted(versions)}、{body.get('provider')}")
             if n == 20:
                 try:
                     check(receipts)
@@ -193,16 +175,19 @@ def reverse_checks(receipts):
                 yield dict(id=r["id"], rep=r["rep"], ticket_sha=r["ticket_sha"], invalid=True)
 
 
-def seal(out, receipts, reason, book, real):
+def seal(out, receipts, reason, book, real, total):
+    """考完的真考卷才叫 responses.jsonl；停考叫 partial.jsonl，假考叫 fake.jsonl。"""
+    main = "partial.jsonl" if reason or len(receipts) != total else "responses.jsonl" if real else "fake.jsonl"
     lines = lambda rows: "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
-    (out / "responses.jsonl").write_text(lines(receipts), encoding="utf8")
+    (out / main).write_text(lines(receipts), encoding="utf8")
     (out / "reverse_checks.jsonl").write_text(lines(reverse_checks(receipts)), encoding="utf8")
-    (out / "settings.json").write_text(json.dumps(dict(model=MODEL, settings_id=SETTINGS_ID, settings=SETTINGS, real=real, receipts=len(receipts),
-        spent_usd=str(book.spent), approved_usd=str(book.approved), stopped=reason), ensure_ascii=False, indent=1), encoding="utf8")
-    names = ["responses.jsonl", "reverse_checks.jsonl", "settings.json", "ledger.jsonl"]
+    (out / "settings.json").write_text(json.dumps(dict(model=MODEL, settings_id=SETTINGS_ID, settings=SETTINGS, real=real, stopped=reason, receipts=len(receipts),
+        sends=len(book.sends), unsettled_sends=sorted(k for k, v in book.sends.items() if v[0] != "已結帳"), paid_usd=str(book.paid), unsettled_usd=str(book.unsettled),
+        approved_usd=str(book.approved)), ensure_ascii=False, indent=1), encoding="utf8")
+    names = [main, "reverse_checks.jsonl", "settings.json", "ledger.jsonl"]
     sums = "".join(f"{hashlib.sha256((out / n).read_bytes()).hexdigest()}  {n}\n" for n in names)
-    (out / "SHA256SUMS").write_text(sums)
-    return sums
+    (out / "SHA256SUMS").write_text(sums, encoding="utf8")
+    return main, sums
 
 
 # ── 真的連網的部分 ──
@@ -210,41 +195,38 @@ def http(method, path, key, body=None, timeout=600):
     import requests
     r = requests.request(method, "https://openrouter.ai/api/v1" + path, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=timeout)
     try:
-        return r.status_code, r.json()
+        body = r.json()
     except ValueError:
-        return r.status_code, None
+        body = None
+    try:
+        wait = float(r.headers.get("Retry-After") or 0)
+    except ValueError:
+        wait = 0
+    return r.status_code, body, wait
 
 
 def live_prices(key):
-    status, body = http("GET", f"/models/{MODEL}/endpoints", key, timeout=60)
+    status, body, _ = http("GET", f"/models/{MODEL}/endpoints", key, timeout=60)
     rows = [e for e in body["data"]["endpoints"] if str(e.get("provider_name")).lower() == "openai"]
     if status != 200 or not rows:
         raise Stop("查不到 OpenAI 的單價")
     million = D(1000000)
-    # 請求裡有 max_price，比它貴的端點（快速、區域版）不會被選到，所以只看買得起的
+    # 沒列快取寫入價時，用查過的 0.125 估。請求裡有 max_price，比它貴的端點（快速、區域版）不會被選到，所以只看買得起的
     p = [e["pricing"] for e in rows]
     p = [x for x in p if D(str(x["prompt"])) * million <= D("0.10") and D(str(x["completion"])) * million <= D("0.50")]
     if not p:
         raise Stop("OpenAI 漲價了，找不到 0.10／0.50 以內的端點")
     if any(D(str(x.get("request") or 0)) for x in p):
         raise Stop("多了每次請求的附加費")
-    return (max(max(D(str(x["prompt"])), D(str(x.get("input_cache_write") or 0))) for x in p) * million, max(D(str(x["completion"])) for x in p) * million)
+    return (max(max(D(str(x["prompt"])), D(str(x.get("input_cache_write") or "0.000000125"))) for x in p) * million, max(D(str(x["completion"])) for x in p) * million)
 
 
-def key_usage(key):
-    status, body = http("GET", "/key", key, timeout=60)
-    if status != 200:
-        raise Stop("查不到金鑰用量")
-    return D(str(body["data"]["usage"]))
-
-
-def enough_left(key, need):
-    status, body = http("GET", "/key", key, timeout=60)
+def quota(key):
+    status, body, _ = http("GET", "/key", key, timeout=60)
     if status != 200:
         raise Stop("查不到金鑰額度")
     left = body["data"].get("limit_remaining")
-    if left is not None and D(str(left)) < need + KEEP_FOR_XIAOWANG:
-        raise Stop(f"金鑰今天剩 {left} 美元，不夠考試再加留給小王的 1 美元")
+    return None if left is None else D(str(left))
 
 
 def main():
@@ -258,16 +240,26 @@ def main():
     if a.real or a.preflight:
         key = os.environ["OPENROUTER_API_KEY"]
         try:
-            prices = live_prices(key)
+            prices, left = live_prices(key), quota(key)
             need = sum(upper(q["prompt"], prices) for q in papers)
-            enough_left(key, need)
-            if any(x <= 0 or x > cap for x, cap in zip(prices, PRICE_CAP)) or not need <= D(a.approved_usd) <= 1:
-                raise Stop(f"單價 {prices[0]}／{prices[1]}，全批最高 {need}，核准 {a.approved_usd}：不能開考")
-        except (Stop, KeyError, TypeError, ArithmeticError) as e:
-            raise SystemExit(f"開考前就停，0 元：{type(e).__name__} {e}")
-        print(f"開考前檢查通過：單價 {prices[0]}／{prices[1]}，全批最高 {need} 美元，核准 {a.approved_usd} 美元")
+            approved = D(a.approved_usd)
+        except (Stop, KeyError, TypeError, AttributeError, ArithmeticError) as e:
+            raise SystemExit(f"查價失敗，0 元：{type(e).__name__} {e}")
+        gaps = []
+        if any(x <= 0 or x > cap for x, cap in zip(prices, PRICE_CAP)):
+            gaps.append("單價和核准時不同")
+        if not need <= approved <= 1:
+            gaps.append(f"核准 {approved} 美元，全批最高要 {need}")
+        if left is None:
+            gaps.append("金鑰沒有設額度上限，無法確認會留 1 美元給正式小王")
+        elif left < need + KEEP_FOR_XIAOWANG:
+            gaps.append(f"金鑰剩 {left} 美元，要 {need + KEEP_FOR_XIAOWANG}（含留給正式小王的 1 美元）")
+        print(f"查價，0 元：每百萬單位 輸入 {prices[0]}、輸出 {prices[1]}｜全批最高 {need} 美元｜金鑰剩 {left} 美元")
+        print("可以開考" if not gaps else "還不能開考：" + "；".join(gaps))
         if a.preflight:
             return 0
+        if gaps:
+            raise SystemExit("沒有開考，0 元")
     if not a.out:
         p.error("要給 --out")
     out = Path(a.out)
@@ -275,29 +267,23 @@ def main():
     ledger = (out / "ledger.jsonl").open("x", encoding="utf8")
 
     def log(row):
-        ledger.write(json.dumps(row, ensure_ascii=False) + "\n")
+        line = json.dumps(row, ensure_ascii=False)
+        ledger.write(line + "\n")
         ledger.flush()
         os.fsync(ledger.fileno())
+        if a.real and row["event"] != "原始回應":  # 紀錄頁即時留底，中途被砍也查得到
+            print("流水", line, flush=True)
 
     if a.real:
         send = lambda body: http("POST", "/chat/completions", key, body)
-        meter = lambda: key_usage(key)
-        approved = a.approved_usd
     else:
         from fake import Fake
         prices, send, approved = PRICE_CAP, Fake(), "1"
-        meter = send.meter
-    receipts, book, reason = run(papers, approved, prices, send, log, meter, sleep=time.sleep if a.real else lambda _: None)
+    receipts, book, reason = run(papers, approved, prices, send, log, sleep=time.sleep if a.real else lambda _: None)
     ledger.close()
-    sums = seal(out, receipts, reason, book, a.real)
-    print("真的付費" if a.real else "假回應，0 元", f"｜收據 {len(receipts)}/320｜帳上 {book.spent} 美元｜停止原因：{reason or '沒有，全部考完'}")
+    main_file, sums = seal(out, receipts, reason, book, a.real, len(papers))
+    print("真的付費" if a.real else "假回應，0 元", f"｜收據 {len(receipts)}/{len(papers)}｜已付 {book.paid}｜未結 {book.unsettled}｜停止原因：{reason or '沒有，全部考完'}｜{main_file}")
     print(sums)
-    if a.real:  # 紀錄頁也留一份封存內容，不必下載附件就能對帳
-        blob = base64.b64encode(gzip.compress((out / "responses.jsonl").read_bytes(), mtime=0)).decode()
-        print("封存開始")
-        for i in range(0, len(blob), 1000):
-            print(blob[i:i + 1000])
-        print("封存結束")
     return 1 if reason else 0
 
 
