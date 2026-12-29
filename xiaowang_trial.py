@@ -85,7 +85,7 @@ def main() -> None:
     questions = [client.get_question_by_post_id(p) for p in posts]
     bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=xiaowang_model.votes(),
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=False,
         folder_to_save_reports_to=None,

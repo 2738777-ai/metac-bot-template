@@ -24,9 +24,8 @@ on:
       trial_model:
         description: '只給 model-trial 用：要試跑哪一顆模型'
         type: choice
-        default: glm-5.3
+        default: gpt-5.1-high
         options:
-          - glm-5.3
           - glm-5.3-flash
           - gpt-5.1-high
 
