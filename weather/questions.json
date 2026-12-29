@@ -1,0 +1,129 @@
+[
+ {
+  "id": 47107,
+  "as_of": "2026-12-15T05:08",
+  "place": "賓漢頓",
+  "lat": 42.207,
+  "lon": -75.98,
+  "tz": "America/New_York",
+  "days": [
+   "2026-12-25"
+  ],
+  "var": "snow_depth_max",
+  "cut": 0.0254,
+  "side": "ge"
+ },
+ {
+  "id": 47103,
+  "as_of": "2026-12-15T03:09",
+  "place": "米蘇拉",
+  "lat": 46.921,
+  "lon": -114.093,
+  "tz": "America/Denver",
+  "days": [
+   "2026-12-25"
+  ],
+  "var": "snow_depth_max",
+  "cut": 0.0254,
+  "side": "ge"
+ },
+ {
+  "id": 47098,
+  "as_of": "2026-12-15T00:08",
+  "place": "明尼亞波利斯",
+  "lat": 44.883,
+  "lon": -93.229,
+  "tz": "America/Chicago",
+  "days": [
+   "2026-12-25"
+  ],
+  "var": "snow_depth_max",
+  "cut": 0.0254,
+  "side": "ge"
+ },
+ {
+  "id": 47122,
+  "as_of": "2026-12-16T00:03",
+  "place": "明尼亞波利斯",
+  "lat": 44.883,
+  "lon": -93.229,
+  "tz": "America/Chicago",
+  "days": [
+   "2026-12-24",
+   "2026-12-25"
+  ],
+  "var": "snowfall_sum",
+  "cut": 0.254,
+  "side": "ge"
+ },
+ {
+  "id": 47104,
+  "as_of": "2026-12-15T04:08",
+  "place": "托庫門機場",
+  "lat": 9.071,
+  "lon": -79.384,
+  "tz": "America/Panama",
+  "days": [
+   "2026-12-24"
+  ],
+  "var": "precipitation_sum",
+  "cut": 1.0,
+  "side": "ge"
+ },
+ {
+  "id": 47114,
+  "as_of": "2026-12-15T12:09",
+  "place": "羅馬近郊高空",
+  "lat": 41.67,
+  "lon": 12.45,
+  "tz": "UTC",
+  "days": [
+   "2026-12-25"
+  ],
+  "var": "temperature_850hPa@12",
+  "cut": 0.0,
+  "side": "lt"
+ },
+ {
+  "id": 47120,
+  "as_of": "2026-12-15T21:03",
+  "any_of": [
+   {
+    "place": "卡加利",
+    "lat": 51.114,
+    "lon": -114.02,
+    "tz": "America/Edmonton"
+   },
+   {
+    "place": "艾德蒙頓",
+    "lat": 53.31,
+    "lon": -113.579,
+    "tz": "America/Edmonton"
+   },
+   {
+    "place": "薩斯卡通",
+    "lat": 52.171,
+    "lon": -106.7,
+    "tz": "America/Regina"
+   },
+   {
+    "place": "里賈納",
+    "lat": 50.432,
+    "lon": -104.666,
+    "tz": "America/Regina"
+   },
+   {
+    "place": "溫尼伯",
+    "lat": 49.91,
+    "lon": -97.24,
+    "tz": "America/Winnipeg"
+   }
+  ],
+  "days": [
+   "2026-12-25"
+  ],
+  "var": "snowfall_sum",
+  "cut": 2.0,
+  "side": "ge"
+ }
+]

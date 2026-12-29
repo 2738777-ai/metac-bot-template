@@ -1,0 +1,49 @@
+name: Weather replay GEFS 31 (draft only)
+on:
+  push:
+    branches: [codex/xiaowang-gefs-20261229]
+    paths: ['.github/workflows/weather-gefs-31.yml', 'weather/extra.py']
+permissions:
+  contents: read
+concurrency:
+  group: weather-gefs-31-draft
+  cancel-in-progress: false
+jobs:
+  archive:
+    if: github.repository == '2738777-ai/metac-bot-template' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    defaults:
+      run:
+        working-directory: weather
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: weather
+          sparse-checkout-cone-mode: false
+      - name: Verify frozen files and tests
+        run: |
+          mkdir -p out
+          echo '0db832625fb0f6934820da475d10eac805e313fa9555151112249bd504a02c15  gefs.py' | sha256sum -c -
+          echo '3f285e9aaf4e7669b84d771b63d22e106026f1d6b94876e8d5d830423d5ad2c3  PLAN.md' | sha256sum -c -
+          echo '7e8c6dfe92e1d5767aa94721c55e12ff0a5869ddf5bbde5e995c76933ecfed13  abacus.py' | sha256sum -c -
+          python test_abacus.py -v
+          python test_gefs.py -v
+          date -u > out/started.txt
+          git rev-parse HEAD >> out/started.txt
+          python -m pip install --quiet requests eccodes
+          python -m pip freeze > out/versions.txt
+      - name: Anonymous historical data only
+        run: |
+          set -o pipefail
+          # Full replay already archived in run 52471588475 at 8934d14.
+          # Only retrieve ECCC diagnostic fields here. Do not run the exam again.
+          python -u extra.py | tee out/run.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: weather-replay
+          path: weather/out/
+          retention-days: 1
+          if-no-files-found: warn
