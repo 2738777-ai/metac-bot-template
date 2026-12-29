@@ -50,6 +50,16 @@ PRICES = {  # 每百萬字元單位的美元：輸入、輸出（OpenRouter 標�
 }
 
 
+SIDE_PRICES = {  # 研究、備援研究、解析、摘要用的小模型；同樣寧可高估
+    "openrouter/google/gemini-3.5-flash-lite": (0.54, 4.5),
+    "openrouter/openai/gpt-4o-mini": (0.15, 0.6),
+    "openrouter/openai/gpt-4.1-mini": (0.4, 1.6),
+    "openrouter/openai/gpt-4o": (2.5, 10.0),
+}
+SIDE_MAX_TOKENS = 8000  # 換模型時小模型一次最多寫這麼多，費用才有上界
+SEARCH_USD = 0.10  # 帶網路搜尋的呼叫另外扣住；搜尋次數由供應商決定，這是估計，不是上界
+
+
 def max_call_usd(model: str, prompt_tokens: int = xiaowang_budget.QUESTION_PROMPT_TOKENS) -> float:
     cap = next(p["max_tokens"] for p in PRESETS.values() if p["model"] == model)
     price_in, price_out = PRICES[model]
@@ -92,8 +102,21 @@ def _prompt_bytes(llm: GeneralLlm, prompt) -> int:
     return len(str(llm.model_input_to_message(prompt)).encode()) + 1000
 
 
+def _held_for(llm: GeneralLlm, prompt) -> float:
+    """這次呼叫最多要多少錢。不認得的模型不花錢。"""
+    if llm.model in PRICES:
+        return max_call_usd(llm.model, _prompt_bytes(llm, prompt))
+    if llm.model not in SIDE_PRICES:
+        raise xiaowang_budget.BudgetStop(f"不知道 {llm.model} 的價錢，不呼叫")
+    if not llm.litellm_kwargs.get("max_tokens"):
+        llm.litellm_kwargs["max_tokens"] = SIDE_MAX_TOKENS
+    price_in, price_out = SIDE_PRICES[llm.model]
+    search = SEARCH_USD if (llm.litellm_kwargs.get("extra_body") or {}).get("tools") else 0.0
+    return (_prompt_bytes(llm, prompt) * price_in + llm.litellm_kwargs["max_tokens"] * price_out) / 1e6 + search
+
+
 def _receipt(model: str, response):
-    """回應裡的實際扣款，和照標價算的，取高的。都沒有就回傳 None。"""
+    """回應裡的實際扣款，和照標價算的，取高的。小模型只認實際扣款，因為標價不含搜尋費。"""
     usage = getattr(response, "usage", None)
     found = []
     cost = getattr(usage, "cost", None)
@@ -104,7 +127,7 @@ def _receipt(model: str, response):
             price_in, price_out = PRICES[model]
             found.append((usage.prompt_tokens * price_in + usage.completion_tokens * price_out) / 1e6)
         except (AttributeError, TypeError):
-            return None
+            pass
     return max(found) if found else None
 
 
@@ -116,7 +139,7 @@ async def _guarded_send(self, prompt):
     if chosen() not in PRESETS:
         return await _send(self, prompt)
     gate = xiaowang_budget.gate()
-    held = max_call_usd(self.model, _prompt_bytes(self, prompt)) if self.model in PRICES else xiaowang_budget.SIDE_CALL_USD
+    held = _held_for(self, prompt)
     gate.hold(held)
     response = await _send(self, prompt)
     gate.refund(held, _receipt(self.model, response))

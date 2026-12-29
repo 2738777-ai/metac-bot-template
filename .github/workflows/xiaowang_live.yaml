@@ -35,6 +35,7 @@ on:
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
+  queue: max
 
 
 # Daily job to run the simple forecast bot

@@ -116,7 +116,7 @@ class BudgetTests(unittest.TestCase):
         self.assertLessEqual(p.today, 4)
 
     def test_E_side_models_pass_the_same_gate(self):
-        p = Provider(3.97)
+        p = Provider(3.99)
         self.gate(p)
         side = GeneralLlm(model="openrouter/google/gemini-3.5-flash-lite")
         self.assertEqual(asyncio.run(self.send(p, reply(cost=0.08), llm=side)), 0)
@@ -250,6 +250,96 @@ class BudgetTests(unittest.TestCase):
         for text, expected in (("", 4.0), ("2.5", 2.5), ("99", 5.0), ("abc", 0.0), ("-1", 0.0), ("nan", 0.0)):
             with patch.dict(os.environ, {"XIAOWANG_DAILY_USD": text}):
                 self.assertEqual(xb.daily_limit(), expected)
+
+    # 以下對應 ChatGPT 第 20 份
+    LITE = "openrouter/google/gemini-3.5-flash-lite"
+    SEARCH = {"tools": [{"type": "openrouter:web_search"}]}
+
+    def test_A2_trial_obeys_the_users_own_daily_limit(self):
+        with patch.dict(os.environ, {"XIAOWANG_DAILY_USD": "0.5"}):
+            self.gate(Provider(), run_limit=2.0)
+            self.refused(self.open)
+        for name in ("test_bot", "xiaowang_live"):
+            text = open(f".github/workflows/{name}.yaml", encoding="utf-8").read()
+            self.assertIn("XIAOWANG_DAILY_USD: ${{ vars.XIAOWANG_DAILY_USD }}", text)
+            self.assertIn("  queue: max\n", text)
+            self.assertNotIn("cancel-in-progress: true", text)
+
+    def test_E2_run_limit_covers_side_models_at_their_highest_price(self):
+        """最壞情況：每次都收到扣住的最高價，2 美元整場上限仍不破。"""
+        p, sent = Provider(), []
+        g = self.gate(p, run_limit=2.0)
+        big = GeneralLlm(model=self.LITE)
+        for step in range(400):
+            llm = None if step % 7 == 0 else big
+            before = g.booked
+            tokens = 24000 if llm is None else xm.SIDE_MAX_TOKENS
+            price = (1.375, 11) if llm is None else (0.54, 4.5)
+            cost = (1000 * price[0] + tokens * price[1]) / 1e6
+            sent.append(asyncio.run(self.send(p, reply(1000, tokens, cost), llm=llm)))
+            self.assertGreaterEqual(g.booked, before)
+        self.assertIn(0, sent)
+        self.assertLessEqual(p.today, 2.0)
+
+    def test_T2_side_timeout_keeps_the_real_ceiling(self):
+        p = Provider()
+        g = self.gate(p)
+        asyncio.run(self.send(p, TimeoutError(), llm=GeneralLlm(model=self.LITE, extra_body=self.SEARCH)))
+        self.assertGreater(g.booked, 0.13)
+
+    def test_side_calls_are_really_capped_and_unknown_models_refused(self):
+        p = Provider()
+        self.gate(p)
+        side = GeneralLlm(model=self.LITE)
+        asyncio.run(self.send(p, reply(cost=0.01), llm=side))
+        self.assertEqual(side.litellm_kwargs["max_tokens"], xm.SIDE_MAX_TOKENS)
+        self.assertEqual(asyncio.run(self.send(p, reply(cost=0.01), llm=GeneralLlm(model="openrouter/x/unknown"))), 0)
+
+    def test_F2_cost_counts_even_without_tokens(self):
+        response = reply(cost=0.36)
+        response.usage.prompt_tokens = None
+        self.assertEqual(xm._receipt(GPT, response), 0.36)
+
+    def test_H2_someone_elses_spending_is_not_called_settled(self):
+        p = Provider()
+        g = self.gate(p)
+        asyncio.run(self.send(p, reply(cost=0.15)))
+        p.today += 0.05
+        self.assertIn("差額無法歸因", asyncio.run(g.settle(0)))
+
+    def test_P2_contradictory_bills_are_refused(self):
+        for bad in (dict(limit_remaining=9), dict(usage_daily=4, limit_remaining=4), dict(limit=0, limit_remaining=0)):
+            xb.use(xb.Gate(read_bill=lambda: {**Provider().bill(), **bad}))
+            self.refused(self.open)
+
+    def test_P3_provider_balance_is_not_spent_twice(self):
+        p = Provider(0.0, cap=1.2)
+        self.gate(p)
+
+        async def work():
+            async with xm.question_budget():
+                return sum([await self.send(p, reply(1500, 24000)) for _ in range(10)])
+
+        asyncio.run(work())
+        self.assertLessEqual(p.today, 1.2)
+
+    def test_new_day_or_bill_going_backwards_stops(self):
+        p = Provider(3.0)
+        g = self.gate(p)
+        asyncio.run(self.open_small(g))
+        p.today = 0.1
+        self.refused(self.open)
+        p.today = 3.5
+        self.refused(self.open)  # 停了就不再復活
+        self.assertIn("還沒結清", asyncio.run(self.spent_settle(g)))
+
+    async def open_small(self, g):
+        async with g.question(0.1):
+            pass
+
+    async def spent_settle(self, g):
+        g.booked = 0.1
+        return await g.settle(0)
 
 
 if __name__ == "__main__":

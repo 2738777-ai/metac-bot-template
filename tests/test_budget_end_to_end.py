@@ -22,7 +22,7 @@ class EndToEnd(unittest.TestCase):
         async def fake(**kw):
             sent.append(kw["model"])
             held.append(gate.booked)
-            text = '{"prediction_in_decimal": 0.6}' if "parser" in kw["model"] else "理由\nProbability: 60%"
+            text = '{"prediction_in_decimal": 0.6}' if "4o-mini" in kw["model"] else "理由\nProbability: 60%"
             return ModelResponse(
                 choices=[Choices(message=Message(content=text))],
                 usage=Usage(prompt_tokens=100, completion_tokens=100, total_tokens=200, cost=0.01),
@@ -38,7 +38,7 @@ class EndToEnd(unittest.TestCase):
                 bot = FallTemplateBot2026(
                     predictions_per_research_report=xiaowang_model.votes(),
                     publish_reports_to_metaculus=False,
-                    llms={"default": FallTemplateBot2026._llm_config_defaults()["default"], "researcher": "openrouter/x/research", "parser": "openrouter/x/parser", "summarizer": "openrouter/x/s"},
+                    llms={"default": FallTemplateBot2026._llm_config_defaults()["default"], "researcher": "openrouter/google/gemini-3.5-flash-lite", "parser": "openrouter/openai/gpt-4o-mini", "summarizer": "openrouter/openai/gpt-4o-mini"},
                 )
                 question = BinaryQuestion(question_text="q", page_url="u", background_info="", resolution_criteria="", fine_print="", close_time=datetime(2027, 1, 1), scheduled_resolution_time=datetime(2027, 1, 1))
                 report = asyncio.run(bot.forecast_question(question, return_exceptions=True))
@@ -48,8 +48,8 @@ class EndToEnd(unittest.TestCase):
         report, sent, held, gate = self.run_bot(0.0)
         self.assertFalse(isinstance(report, BaseException), report)
         self.assertEqual(sent.count("openrouter/openai/gpt-5.1"), 3)
-        self.assertIn("openrouter/x/research", sent)
-        self.assertIn("openrouter/x/parser", sent)
+        self.assertIn("openrouter/google/gemini-3.5-flash-lite", sent)
+        self.assertIn("openrouter/openai/gpt-4o-mini", sent)
         self.assertTrue(all(h > 0 for h in held))
         self.assertAlmostEqual(gate.booked, 0.01 * len(sent))
         self.assertAlmostEqual(gate.reserved, 0)
