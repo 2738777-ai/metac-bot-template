@@ -21,6 +21,14 @@ on:
           - market-pulse-preflight
           - bot-testing-area
           - model-trial
+      trial_model:
+        description: '只給 model-trial 用：要試跑哪一顆模型'
+        type: choice
+        default: glm-5.3
+        options:
+          - glm-5.3
+          - glm-5.3-flash
+          - gpt-5.1-high
 
 # Add concurrency group to prevent parallel runs
 concurrency:
@@ -70,7 +78,7 @@ jobs:
           TEST_POST_ID: ${{ inputs.test_post_id }}
           TEST_QUESTION_ID: ${{ inputs.test_question_id }}
           TEST_AREA: ${{ inputs.area }}
-          XIAOWANG_MODEL: ${{ inputs.area == 'model-trial' && 'gpt-5.1-high' || '' }}
+          XIAOWANG_MODEL: ${{ inputs.area == 'model-trial' && inputs.trial_model || '' }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版
           XIAOWANG_RESEARCH_RULES: ${{ secrets.XIAOWANG_RESEARCH_RULES }}

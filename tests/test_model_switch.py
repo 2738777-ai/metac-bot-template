@@ -41,6 +41,15 @@ class ModelSwitchTests(unittest.TestCase):
         self.assertEqual(llm.litellm_kwargs["timeout"], 900)
         self.assertIsNone(llm.litellm_kwargs["temperature"])
 
+    def test_glm_presets_follow_official_settings(self):
+        for name in ("glm-5.3", "glm-5.3-flash"):
+            llm = default_llm(name)
+            self.assertEqual(type(llm).__name__, "GeneralLlm")
+            self.assertEqual(llm.model, f"openrouter/z-ai/{name}")
+            self.assertEqual(llm.litellm_kwargs["temperature"], 0.3)
+            self.assertEqual(llm.litellm_kwargs["max_tokens"], 24000)
+            self.assertEqual(llm.litellm_kwargs["extra_body"]["provider"]["order"], ["z-ai/fp8"])
+
     def test_a_typo_falls_back_with_a_warning_instead_of_stopping(self):
         with self.assertLogs("xiaowang_model", "WARNING"):
             self.assertEqual(default_llm("gpt-5.1-hihg").model, "openrouter/openai/gpt-4o")
