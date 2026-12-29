@@ -1,0 +1,89 @@
+name: 小王考場（舊題對照考，不交卷）
+run-name: 小王考場｜${{ github.event_name == 'workflow_dispatch' && inputs.mode || '離線測試' }}
+
+on:
+  pull_request:
+    paths: ["exam/**", ".github/workflows/xiaowang_exam.yaml"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '假回應＝0 元；只查價＝0 元；付費＝真的扣款，只能考一次'
+        type: choice
+        default: 假回應
+        options: [假回應, 只查價, 付費]
+      approved_usd:
+        description: '核准上限（美元，最多 1）。假回應不用填'
+        default: '0'
+        type: string
+      confirm:
+        description: '付費時要親手打：同意扣款'
+        default: ''
+        type: string
+
+concurrency:
+  group: xiaowang-exam
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  offline: # 不碰任何金鑰
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - run: cd exam && sha256sum -c SHA256SUMS && python teacher/test.py && python test_execute.py
+      - run: python exam/execute.py --out "$RUNNER_TEMP/fake"
+
+  paid:
+    needs: offline
+    if: github.event_name == 'workflow_dispatch' && inputs.mode != '假回應' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      contents: write # 只用來掛「已開考」的永久標籤；不改任何程式
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.1"
+      - run: uv sync --locked
+      - name: 查單價和額度（0 元）
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          APPROVED: ${{ inputs.approved_usd }}
+        run: uv run python exam/execute.py --preflight --approved-usd "$APPROVED" | tee "$RUNNER_TEMP/price.txt"
+      - name: 確認同意扣款，並掛上永久的「已開考」標籤
+        if: inputs.mode == '付費'
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$CONFIRM" == "同意扣款" ]] || { echo "沒有打「同意扣款」，停。0 元。"; exit 1; }
+          grep -qx "可以開考" "$RUNNER_TEMP/price.txt" || { echo "查價沒過，停。0 元。"; exit 1; }
+          paper=$(sha256sum exam/runner/requests.jsonl | cut -c1-16)
+          # 標籤名字就是考卷指紋。同名標籤已存在時 GitHub 會拒絕，所以同一份考卷只能開考一次
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/exam-paid-$paper" -f sha="$GITHUB_SHA" \
+            || { echo "這份考卷已經開考過，或標籤掛不上去，停。0 元。"; exit 1; }
+      - name: 付費作答
+        if: inputs.mode == '付費'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          APPROVED: ${{ inputs.approved_usd }}
+        run: uv run python exam/execute.py --real --approved-usd "$APPROVED" --out "$RUNNER_TEMP/exam"
+      - name: 保存封存結果
+        if: always() && inputs.mode == '付費'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exam-paid-result
+          path: ${{ runner.temp }}/exam
+          retention-days: 90
