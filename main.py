@@ -120,6 +120,38 @@ def _percent_options_to_list(raw: "_RawOptionList") -> PredictedOptionList:
     )
 
 
+def _match_option_names(predicted: PredictedOptionList, options: list[str]) -> PredictedOptionList:
+    """名稱全對就原樣放行。只差大小寫、空白或尾巴被截短，而且只對得到一個官方選項時，改回官方名稱。
+    對不上或有歧義就丟掉這一票，不猜，也不拖垮整題。"""
+    got = predicted.predicted_options
+    if sorted(option.option_name for option in got) == sorted(options):
+        return predicted
+
+    def clean(name: str) -> str:
+        return " ".join(name.split()).strip(" .\"'").casefold()
+
+    def same(short: str, full: str) -> bool:
+        a, b = clean(short), clean(full)
+        return a == b or (len(a) >= 12 and 2 * len(a) >= len(b) and b.startswith(a))
+
+    if len(got) != len(options):
+        raise ValueError(f"Option count differs: {len(got)} != {len(options)}")
+    exact = {option.option_name: option for option in got if option.option_name in options}
+    rest = [option for option in got if option.option_name not in options]
+    missing = [name for name in options if name not in exact]
+    if len(exact) + len(rest) != len(got):
+        raise ValueError("Repeated option name.")
+    for option in rest:
+        hits = [name for name in missing if same(option.option_name, name)]
+        if len(hits) != 1 or hits[0] in exact:
+            raise ValueError(f"Cannot match option name: {option.option_name!r}")
+        exact[hits[0]] = option
+    logger.warning(f"Option names repaired: {[option.option_name for option in rest]}")
+    return PredictedOptionList(
+        predicted_options=[PredictedOption(option_name=name, probability=exact[name].probability) for name in options]
+    )
+
+
 class _PacedOpenRouterReasoner(GeneralLlm):
     """Share one request cadence across the SDK's parallel forecast samples."""
 
@@ -611,6 +643,7 @@ class FallTemplateBot2026(ForecastBot):
                 additional_instructions=parsing_instructions,
             )
             predicted_option_list = _percent_options_to_list(raw)
+        predicted_option_list = _match_option_names(predicted_option_list, question.options)
         if xw.enabled():
             options = predicted_option_list.predicted_options
             if sorted(option.option_name for option in options) != sorted(question.options):
