@@ -323,19 +323,27 @@ class BudgetTests(unittest.TestCase):
         asyncio.run(work())
         self.assertLessEqual(p.today, 1.2)
 
-    def test_new_day_or_bill_going_backwards_stops(self):
-        p = Provider(3.0)
+    def test_bill_going_backwards_stops_for_good(self):
+        p = Provider(1.0)
         g = self.gate(p)
-        asyncio.run(self.open_small(g))
+        asyncio.run(self.open())
         p.today = 0.1
         self.refused(self.open)
-        p.today = 3.5
+        p.today = 1.0
         self.refused(self.open)  # 停了就不再復活
         self.assertIn("還沒結清", asyncio.run(self.spent_settle(g)))
 
-    async def open_small(self, g):
-        async with g.question(0.1):
-            pass
+    def test_new_utc_day_stops_even_with_money_left(self):
+        from datetime import datetime, timezone
+
+        g = self.gate(Provider(0.5))
+        asyncio.run(self.open())
+        with patch("xiaowang_budget.datetime") as clock:
+            clock.now.return_value = datetime(2099, 1, 1, tzinfo=timezone.utc)
+            with self.assertRaisesRegex(xb.BudgetStop, "已換日"):
+                g.refresh()
+            with self.assertRaisesRegex(xb.BudgetStop, "跨日"):
+                g.hold(0.01)
 
     async def spent_settle(self, g):
         g.booked = 0.1
