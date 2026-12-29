@@ -358,6 +358,7 @@ class FallTemplateBot2026(ForecastBot):
 
     async def run_research(self, question: MetaculusQuestion) -> str:
         async with self._concurrency_limiter:
+            await xiaowang_model.ensure_question_fits()
             research = ""
             researcher = self.get_llm("researcher")
 

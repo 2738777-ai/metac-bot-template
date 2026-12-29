@@ -9,6 +9,7 @@ import os
 import requests
 from forecasting_tools import MetaculusClient, MonetaryCostManager
 
+import xiaowang_budget
 import xiaowang_model
 
 READ_ONLY = {"_post_json_to_questions_while_handling_groups"}  # 只是把讀回來的題目拆開，不連網
@@ -35,17 +36,25 @@ def forbid_submissions() -> list[str]:
 
 def key_usage() -> float:
     """OpenRouter 記在這把金鑰上的累計花費（美元）。"""
-    reply = requests.get(
-        "https://openrouter.ai/api/v1/key",
-        headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
-        timeout=30,
-    )
-    reply.raise_for_status()
-    return float(reply.json()["data"]["usage"])
+    return float(xiaowang_budget.key_bill()["usage"])
+
+
+async def settled_usage(usage, pause: float, checks: int = 8) -> float:
+    """帳單會晚到：連續兩次讀到一樣才算數（2026-12-29 只等 20 秒，漏看 0.11 美元）。"""
+    last = usage()
+    for _ in range(checks):
+        await asyncio.sleep(pause)
+        now = usage()
+        if now == last:
+            return now
+        last = now
+    return last
 
 
 async def trial(bot, questions, max_usd: float, usage=key_usage, settle: float = 20.0) -> list[dict]:
     start, rows = usage(), []
+    # 整場上限交給錢閘：每次呼叫前先扣最高價，所以不會多開一題才發現超支。
+    xiaowang_budget.use(xiaowang_budget.Gate(limit=lambda: max_usd, read_spent=lambda: 0.0))
     for question in questions:
         before = usage()
         if max_usd - (before - start) < NEXT_QUESTION_RESERVE:
@@ -54,8 +63,7 @@ async def trial(bot, questions, max_usd: float, usage=key_usage, settle: float =
         with MonetaryCostManager(max_usd) as cost:
             report = await bot.forecast_question(question, return_exceptions=True)
             estimated = cost.current_usage
-        await asyncio.sleep(settle)  # 等 OpenRouter 記帳
-        spent = usage() - before
+        spent = await settled_usage(usage, settle) - before
         failed = isinstance(report, BaseException)
         rows.append(dict(post=question.id_of_post, spent=spent, estimated=estimated, failed=failed))
         print(f"\n=== 題號 {question.id_of_post}｜{type(question).__name__}｜{question.question_text}")

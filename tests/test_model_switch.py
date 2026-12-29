@@ -11,6 +11,7 @@ import requests
 from litellm import Choices, Message, ModelResponse, Usage
 from forecasting_tools import MetaculusClient
 
+import xiaowang_budget
 import xiaowang_model
 import xiaowang_trial
 from main import FallTemplateBot2026
@@ -59,6 +60,9 @@ class ModelSwitchTests(unittest.TestCase):
     def _ask(self, message):
         llm = default_llm("gpt-5.1-high")
         llm.allowed_tries = 1
+        old = xiaowang_budget.gate()
+        self.addCleanup(xiaowang_budget.use, old)
+        xiaowang_budget.use(xiaowang_budget.Gate(limit=lambda: 4, read_spent=lambda: 0))
         response = ModelResponse(choices=[Choices(message=message, finish_reason="length")], usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2))
         with patch("forecasting_tools.ai_models.general_llm.acompletion", return_value=response):
             return asyncio.run(llm.invoke("題目"))
