@@ -9,6 +9,7 @@ from main import (
     PredictedOptionList,
     _RawOption,
     _RawOptionList,
+    _match_option_names,
     _percent_options_to_list,
 )
 
@@ -37,6 +38,36 @@ class PercentFallbackTests(unittest.TestCase):
             PredictedOptionList(
                 predicted_options=[{"option_name": n, "probability": v} for n, v in zip(OPTIONS, [50, 20, 15, 10, 5])]
             )
+
+
+def listed(names, values):
+    return PredictedOptionList(predicted_options=[{"option_name": n, "probability": v} for n, v in zip(names, values)])
+
+
+class OptionNameTests(unittest.TestCase):
+    OFFICIAL = ["Final", "Last Call", "Review", "Any other status, or EIP-8560 no longer listed on eips.ethereum.org"]
+
+    def test_repairs_the_failing_vote_from_question_47388(self):
+        vote = listed(["Final", "Last Call", "Review", "Any other status, or EIP-8560 no longer listed"], [0.05, 0.7, 0.15, 0.1])
+        fixed = _match_option_names(vote, self.OFFICIAL).predicted_options
+        self.assertEqual([o.option_name for o in fixed], self.OFFICIAL)
+        self.assertEqual([round(o.probability, 4) for o in fixed], [0.05, 0.7, 0.15, 0.1])
+
+    def test_exact_names_pass_through_untouched_in_any_order(self):
+        vote = listed(self.OFFICIAL[::-1], [0.1, 0.2, 0.3, 0.4])
+        self.assertIs(_match_option_names(vote, self.OFFICIAL), vote)
+
+    def test_never_guesses(self):
+        ranges = ["Less than 100 units sold", "Less than 1000 units sold", "More"]
+        for names, official in (
+            (["Less than 10", "Less than 100 units sold", "More"], ranges),  # 太短
+            (["Less than 100", "Less than 100", "More"], ranges),  # 有兩個可能
+            (["Less than 100 units sold", "Less than 100 units sold", "More"], ranges),  # 重複
+            (["Final", "Last Call", "Something else entirely"], ["Final", "Last Call", "Review"]),
+            (["Final", "Last Call"], ["Final", "Last Call", "Review"]),
+        ):
+            with self.assertRaises(ValueError):
+                _match_option_names(listed(names, [0.5, 0.3, 0.2]), official)
 
 
 class MultipleChoiceFlowTests(unittest.IsolatedAsyncioTestCase):
