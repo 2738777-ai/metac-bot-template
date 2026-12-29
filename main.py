@@ -11,6 +11,7 @@ import dotenv
 from pydantic import BaseModel
 
 import xiaowang_budget
+import xiaowang_evidence
 import xiaowang_model
 import xiaowang_lens as xw
 import xiaowang_market as xm
@@ -404,6 +405,7 @@ class FallTemplateBot2026(ForecastBot):
                 research = ""
             else:
                 research = await self.get_llm("researcher", "llm").invoke(prompt)
+            research = xiaowang_evidence.attach(question, research)  # XIAOWANG_EVIDENCE=1 才會動
             logger.info(f"Found Research for URL {question.page_url}:\n{research}")
             return research
 
