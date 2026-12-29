@@ -30,7 +30,7 @@ def get(url,span=None):
 
 def object_url(run,m,lead,part):
     res='25' if part=='s' else '50'
-    return f'https://noaa-gefs-pds.s3.amazonaws.com/gefs.{run:%Y%m%d}/{run:%H}/atmos/pgrb2{part}p{res}/ge{m}.t{run:%H}z.pgrb2{part}.0p{res}.f{lead:03}'
+    return f'https://noaa-gefs-pds.s3.amazonaws.com/gefs.{run:%Y%m%d}/{run:%H}/atmos/pgrb2{part}p{res.rstrip("0")}/ge{m}.t{run:%H}z.pgrb2{part}.0p{res}.f{lead:03}'
 
 def locate(idx,var,lead):
     rows=[x.split(':') for x in idx.splitlines() if x.count(':')>=5]
@@ -109,7 +109,7 @@ def acquire(events,label,proxy=False):
         for records,problems in results:
             for key,j,r in records:rows[key]['raw'][j]=r;count+=1
             for e in problems:
-                if len(errors)<5:print('error',e,flush=True)
+                if len(errors)<3 or (e[3],e[-1]) not in {(t[3],t[-1]) for t in errors[:10]} and len(errors)<10:print('error',e,flush=True)
                 errors.append(e)
     with ThreadPoolExecutor(max_workers=12) as pool:
         checks=[x for x in work.items() if x[0][1]=='c00'][:16]
