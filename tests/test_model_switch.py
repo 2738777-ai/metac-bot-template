@@ -8,6 +8,7 @@ os.environ.setdefault("OPENROUTER_API_KEY", "test")
 os.environ.setdefault("METACULUS_TOKEN", "test")
 
 import requests
+from litellm import Choices, Message, ModelResponse, Usage
 from forecasting_tools import MetaculusClient
 
 import xiaowang_model
@@ -35,20 +36,37 @@ class ModelSwitchTests(unittest.TestCase):
 
     def test_switch_uses_official_high_effort_settings_and_asks_votes_together(self):
         llm = default_llm("gpt-5.1-high")
-        self.assertEqual(type(llm).__name__, "GeneralLlm")
+        self.assertEqual(type(llm).__name__, "CompleteAnswerLlm")
         self.assertEqual(llm.model, "openrouter/openai/gpt-5.1")
         self.assertEqual(llm.litellm_kwargs["extra_body"], {"reasoning": {"effort": "high"}})
         self.assertEqual(llm.litellm_kwargs["timeout"], 900)
         self.assertIsNone(llm.litellm_kwargs["temperature"])
 
     def test_glm_presets_follow_official_settings(self):
-        for name in ("glm-5.3", "glm-5.3-flash"):
+        for name in ("glm-5.3-flash",):
             llm = default_llm(name)
-            self.assertEqual(type(llm).__name__, "GeneralLlm")
+            self.assertEqual(type(llm).__name__, "CompleteAnswerLlm")
             self.assertEqual(llm.model, f"openrouter/z-ai/{name}")
             self.assertEqual(llm.litellm_kwargs["temperature"], 0.3)
             self.assertEqual(llm.litellm_kwargs["max_tokens"], 24000)
             self.assertEqual(llm.litellm_kwargs["extra_body"]["provider"]["order"], ["z-ai/fp8"])
+
+    def test_votes_stay_at_five_unless_a_known_model_is_switched_on(self):
+        for value, expected in (("", 5), ("打錯", 5), ("gpt-5.1-high", 3), ("glm-5.3-flash", 3)):
+            with patch.dict(os.environ, {"XIAOWANG_MODEL": value}):
+                self.assertEqual(xiaowang_model.votes(), expected)
+
+    def _ask(self, message):
+        llm = default_llm("gpt-5.1-high")
+        llm.allowed_tries = 1
+        response = ModelResponse(choices=[Choices(message=message, finish_reason="length")], usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2))
+        with patch("forecasting_tools.ai_models.general_llm.acompletion", return_value=response):
+            return asyncio.run(llm.invoke("題目"))
+
+    def test_half_finished_thinking_is_never_used_as_an_answer(self):
+        with self.assertRaises(Exception):
+            self._ask(Message(content=None, reasoning_content="Probability: 99% 還沒想完"))
+        self.assertEqual(self._ask(Message(content="Probability: 60%")), "Probability: 60%")
 
     def test_a_typo_falls_back_with_a_warning_instead_of_stopping(self):
         with self.assertLogs("xiaowang_model", "WARNING"):
