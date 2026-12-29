@@ -3,10 +3,13 @@
 max_tokens 和 GLM 的等待秒數不是官方設定，是我們加的保險：一票最多寫這麼多字、等這麼久。
 glm-5.3 已拿掉：2026-12-29 試跑一題扣 0.38 美元，而且五票有一票被字數上限切斷。
 """
+import contextlib
 import logging
 import os
 
 from forecasting_tools import GeneralLlm
+
+import xiaowang_budget
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,28 @@ PRESETS = {
 }
 
 
+PRICES = {  # 每百萬字元單位的美元：輸入、輸出（OpenRouter 標價，2026-12，寧可高估）
+    "openrouter/openai/gpt-5.1": (1.375, 11.0),  # 取供應商裡較貴的一般價
+    "openrouter/z-ai/glm-5.3-flash": (0.06, 0.25),
+}
+
+
+SIDE_PRICES = {  # 研究、備援研究、解析、摘要用的小模型；同樣寧可高估
+    "openrouter/google/gemini-3.5-flash-lite": (0.54, 4.5),
+    "openrouter/openai/gpt-4o-mini": (0.15, 0.6),
+    "openrouter/openai/gpt-4.1-mini": (0.4, 1.6),
+    "openrouter/openai/gpt-4o": (2.5, 10.0),
+}
+SIDE_MAX_TOKENS = 8000  # 換模型時小模型一次最多寫這麼多，費用才有上界
+SEARCH_USD = 0.10  # 帶網路搜尋的呼叫另外扣住；搜尋次數由供應商決定，這是估計，不是上界
+
+
+def max_call_usd(model: str, prompt_tokens: int = xiaowang_budget.QUESTION_PROMPT_TOKENS) -> float:
+    cap = next(p["max_tokens"] for p in PRESETS.values() if p["model"] == model)
+    price_in, price_out = PRICES[model]
+    return (prompt_tokens * price_in + cap * price_out) / 1e6
+
+
 def chosen() -> str:
     return os.getenv("XIAOWANG_MODEL", "").strip()
 
@@ -59,3 +84,66 @@ def pick(factory: GeneralLlm) -> GeneralLlm:
 def votes() -> int:
     """每題問幾次。沒換模型（或名字打錯）＝原廠 5 次。"""
     return SWITCHED_VOTES if chosen() in PRESETS else FACTORY_VOTES
+
+
+@contextlib.asynccontextmanager
+async def question_budget():
+    """換模型時：一題一題做，整題的錢留得下才開始。沒換模型就什麼都不做。"""
+    if chosen() not in PRESETS:
+        yield
+        return
+    usd = max_call_usd(PRESETS[chosen()]["model"]) * votes() + xiaowang_budget.SIDE_USD
+    async with xiaowang_budget.gate().question(usd):
+        yield
+
+
+def _prompt_bytes(llm: GeneralLlm, prompt) -> int:
+    """提示長度的上界：一個字元單位至少佔一個位元組，另加外框 1000。"""
+    return len(str(llm.model_input_to_message(prompt)).encode()) + 1000
+
+
+def _held_for(llm: GeneralLlm, prompt) -> float:
+    """這次呼叫最多要多少錢。不認得的模型不花錢。"""
+    if llm.model in PRICES:
+        return max_call_usd(llm.model, _prompt_bytes(llm, prompt))
+    if llm.model not in SIDE_PRICES:
+        raise xiaowang_budget.BudgetStop(f"不知道 {llm.model} 的價錢，不呼叫")
+    if not llm.litellm_kwargs.get("max_tokens"):
+        llm.litellm_kwargs["max_tokens"] = SIDE_MAX_TOKENS
+    price_in, price_out = SIDE_PRICES[llm.model]
+    search = SEARCH_USD if (llm.litellm_kwargs.get("extra_body") or {}).get("tools") else 0.0
+    return (_prompt_bytes(llm, prompt) * price_in + llm.litellm_kwargs["max_tokens"] * price_out) / 1e6 + search
+
+
+def _receipt(model: str, response):
+    """回應裡的實際扣款，和照標價算的，取高的。小模型只認實際扣款，因為標價不含搜尋費。"""
+    usage = getattr(response, "usage", None)
+    found = []
+    cost = getattr(usage, "cost", None)
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0:
+        found.append(float(cost))
+    if model in PRICES:
+        try:
+            price_in, price_out = PRICES[model]
+            found.append((usage.prompt_tokens * price_in + usage.completion_tokens * price_out) / 1e6)
+        except (AttributeError, TypeError):
+            pass
+    return max(found) if found else None
+
+
+_send = GeneralLlm._call_litellm
+
+
+async def _guarded_send(self, prompt):
+    """所有模型呼叫真正送出去的唯一出口。換模型時，每一次（含研究、解析、重問）都先過錢閘。"""
+    if chosen() not in PRESETS:
+        return await _send(self, prompt)
+    gate = xiaowang_budget.gate()
+    held = _held_for(self, prompt)
+    gate.hold(held)
+    response = await _send(self, prompt)
+    gate.refund(held, _receipt(self.model, response))
+    return response
+
+
+GeneralLlm._call_litellm = _guarded_send

@@ -31,8 +31,10 @@ on:
 
 # Add concurrency group to prevent parallel runs
 concurrency:
-  group: ${{ github.workflow }}
+  # 試跑和正式小王排同一條隊，不會同時花錢
+  group: ${{ inputs.area == 'model-trial' && '小王正式預測（主賽＋小比賽）' || github.workflow }}
   cancel-in-progress: false
+  queue: max
 
 
 # Daily job to run the simple forecast bot
@@ -77,6 +79,7 @@ jobs:
           TEST_POST_ID: ${{ inputs.test_post_id }}
           TEST_QUESTION_ID: ${{ inputs.test_question_id }}
           TEST_AREA: ${{ inputs.area }}
+          XIAOWANG_DAILY_USD: ${{ vars.XIAOWANG_DAILY_USD }}
           XIAOWANG_MODEL: ${{ inputs.area == 'model-trial' && inputs.trial_model || '' }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
           XIAOWANG_LENS: ${{ vars.XIAOWANG_LENS }} # 小王預測眼鏡開關：儲存庫變數設 1＝小王版，沒設＝原版

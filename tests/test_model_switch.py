@@ -11,6 +11,7 @@ import requests
 from litellm import Choices, Message, ModelResponse, Usage
 from forecasting_tools import MetaculusClient
 
+import xiaowang_budget
 import xiaowang_model
 import xiaowang_trial
 from main import FallTemplateBot2026
@@ -59,6 +60,9 @@ class ModelSwitchTests(unittest.TestCase):
     def _ask(self, message):
         llm = default_llm("gpt-5.1-high")
         llm.allowed_tries = 1
+        old = xiaowang_budget.gate()
+        self.addCleanup(xiaowang_budget.use, old)
+        xiaowang_budget.use(xiaowang_budget.Gate(read_bill=lambda: dict(usage_daily=0, limit=5, limit_remaining=5, limit_reset="daily")))
         response = ModelResponse(choices=[Choices(message=message, finish_reason="length")], usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2))
         with patch("forecasting_tools.ai_models.general_llm.acompletion", return_value=response):
             return asyncio.run(llm.invoke("題目"))
@@ -95,16 +99,22 @@ class TrialTests(unittest.TestCase):
                 setattr(MetaculusClient, name, value)
 
     def test_stops_before_the_budget_is_used_up(self):
-        spent, asked = [5.0], []
+        old, asked = xiaowang_budget.gate(), []
+        self.addCleanup(xiaowang_budget.use, old)
 
         class Bot:
             async def forecast_question(self, question, return_exceptions):
-                asked.append(question.id_of_post)
-                spent[0] += 0.8
-                return RuntimeError("x")
+                try:
+                    async with xiaowang_budget.gate().question(0.8):
+                        asked.append(question.id_of_post)
+                        xiaowang_budget.gate().hold(0.8)
+                        raise RuntimeError("x")
+                except Exception as error:
+                    return error
 
+        bill = dict(usage_daily=0.0, limit=5, limit_remaining=5.0, limit_reset="daily")
         questions = [SimpleNamespace(id_of_post=i, question_text="q", api_json={}) for i in range(5)]
-        rows = asyncio.run(xiaowang_trial.trial(Bot(), questions, 2.0, usage=lambda: spent[0], settle=0))
+        rows = asyncio.run(xiaowang_trial.trial(Bot(), questions, 2.0, read_bill=lambda: bill, pause=0))
         self.assertEqual(asked, [0, 1])
         self.assertEqual(len(rows), 2)
 

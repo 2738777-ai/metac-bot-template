@@ -7,12 +7,12 @@ import asyncio
 import os
 
 import requests
-from forecasting_tools import MetaculusClient, MonetaryCostManager
+from forecasting_tools import MetaculusClient
 
+import xiaowang_budget
 import xiaowang_model
 
 READ_ONLY = {"_post_json_to_questions_while_handling_groups"}  # 只是把讀回來的題目拆開，不連網
-NEXT_QUESTION_RESERVE = 0.6  # 剩下的錢少於這個數，就不開下一題
 
 
 def forbid_submissions() -> list[str]:
@@ -33,38 +33,26 @@ def forbid_submissions() -> list[str]:
     return names
 
 
-def key_usage() -> float:
-    """OpenRouter 記在這把金鑰上的累計花費（美元）。"""
-    reply = requests.get(
-        "https://openrouter.ai/api/v1/key",
-        headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
-        timeout=30,
-    )
-    reply.raise_for_status()
-    return float(reply.json()["data"]["usage"])
-
-
-async def trial(bot, questions, max_usd: float, usage=key_usage, settle: float = 20.0) -> list[dict]:
-    start, rows = usage(), []
+async def trial(bot, questions, max_usd: float, read_bill=xiaowang_budget.key_bill, pause: float = 15.0) -> list[dict]:
+    """試跑和正式小王共用同一把金鑰的每日上限，另外多一個整場上限。"""
+    gate, rows = xiaowang_budget.Gate(read_bill=read_bill, run_limit=max_usd), []
+    xiaowang_budget.use(gate)
     for question in questions:
-        before = usage()
-        if max_usd - (before - start) < NEXT_QUESTION_RESERVE:
-            print(f"已花 {before - start:.3f} 美元，剩下的不夠再開一題，停。")
-            break
-        with MonetaryCostManager(max_usd) as cost:
-            report = await bot.forecast_question(question, return_exceptions=True)
-            estimated = cost.current_usage
-        await asyncio.sleep(settle)  # 等 OpenRouter 記帳
-        spent = usage() - before
+        before = gate.booked
+        report = await bot.forecast_question(question, return_exceptions=True)
         failed = isinstance(report, BaseException)
-        rows.append(dict(post=question.id_of_post, spent=spent, estimated=estimated, failed=failed))
+        spent = gate.booked - before
+        if failed and "這題先不做" in str(report):
+            print(f"停：{report}")
+            break
+        rows.append(dict(post=question.id_of_post, spent=spent, failed=failed))
         print(f"\n=== 題號 {question.id_of_post}｜{type(question).__name__}｜{question.question_text}")
         print(f"小王原本交的：{((question.api_json.get('question') or {}).get('my_forecasts') or {}).get('latest')}")
         print(f"這次的答案：{type(report).__name__ + '：' + str(report)[:600] if failed else report.make_readable_prediction(report.prediction)}")
         if not failed:
             print(f"小錯數：{len(report.errors)}")
-        print(f"金鑰實際扣款 {spent:.4f} 美元｜套件估計 {estimated:.4f} 美元")
-    print(f"\n合計：{len(rows)} 題，金鑰實際扣款 {usage() - start:.4f} 美元。沒有交卷。")
+        print(f"這題記帳 {spent:.4f} 美元（沒收據的呼叫照最高價算）")
+    print(f"\n合計 {len(rows)} 題，沒有交卷。{await gate.settle(pause)}")
     return rows
 
 
