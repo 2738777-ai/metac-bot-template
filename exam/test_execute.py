@@ -152,6 +152,18 @@ class Tests(unittest.TestCase):
         with patch.object(x, "http", server({}, limit=1.5)), self.assertRaises(x.Stop):
             x.enough_left("k", D(".9"))
 
+    def test_placebo(self):
+        import random
+        from placebo import compare
+        rng = random.Random(1)
+        a = [rng.uniform(.05, .95) for _ in range(32)]
+        y = [rng.random() < .5 for _ in a]
+        timid = compare([(p, .5 + .4 * (p - .5), z) for p, z in zip(a, y)])  # 只縮不加判斷：對照後應該剛好歸零
+        self.assertAlmostEqual(timid["fair"], 0)
+        self.assertFalse(timid["passed"])
+        skilled = compare([(p, .8 if z else .2, z) for p, z in zip(a, y)])
+        self.assertTrue(skilled["passed"])
+
     def test_whole_pipeline(self):
         with tempfile.TemporaryDirectory() as d:
             cmd = [sys.executable, str(HERE / "execute.py"), "--out", d + "/o"]

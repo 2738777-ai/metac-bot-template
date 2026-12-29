@@ -27,6 +27,12 @@ OpenAI 直供、不換供應商、推理強度 medium、每份輸出上限 5,000
 ## 計分（封存後）
     python3 exam/teacher/score.py responses.jsonl 封存指紋 key.json
 
+    python3 exam/placebo.py responses.jsonl 封存指紋 key.json
+
+### 膽小對照（事先寫好的加嚴過關線）
+假回應測試發現：兩組都亂猜，只要乙組比較不敢說滿，就有約六成機會過原本的關。五步方法要求拆情境再加權，本來就容易把機率拉向五成。
+所以乙組除了原過關線，還要贏過「縮到同樣把握的甲組」：每題至少多 5 分，拿掉最好一題仍為正。
+
 `reverse_checks.jsonl` 保留每一次反向檢查：假設、改變、改變前後的機率、有沒有翻過五成。
 
 ## 每一美元換多少優勢
