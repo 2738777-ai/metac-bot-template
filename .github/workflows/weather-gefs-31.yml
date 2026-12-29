@@ -2,7 +2,7 @@ name: Weather replay GEFS 31 (draft only)
 on:
   push:
     branches: [codex/xiaowang-gefs-20261229]
-    paths: ['.github/workflows/weather-gefs-31.yml', 'weather/collect.py', 'weather/replay.py']
+    paths: ['.github/workflows/weather-gefs-31.yml', 'weather/extra.py']
 permissions:
   contents: read
 concurrency:
@@ -37,11 +37,9 @@ jobs:
       - name: Anonymous historical data only
         run: |
           set -o pipefail
-          if test -f replay.py; then
-            python -u replay.py | tee out/run.log
-          else
-            python -u collect.py 2026 2025 | tee out/run.log
-          fi
+          # Full replay already archived in run 52471588475 at 8934d14.
+          # Only retrieve ECCC diagnostic fields here. Do not run the exam again.
+          python -u extra.py | tee out/run.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
