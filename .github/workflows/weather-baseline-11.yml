@@ -1,0 +1,82 @@
+name: Snow baseline supplement (draft PR 24)
+on:
+  push:
+    branches: [codex/xiaowang-gefs-20261229]
+    paths: [.github/workflows/weather-baseline-11.yml]
+permissions:
+  contents: read
+jobs:
+  weather:
+    if: github.repository == '2738777-ai/metac-bot-template' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: weather
+          sparse-checkout-cone-mode: false
+      - name: Public NOAA data only
+        working-directory: weather
+        run: |
+          python -m pip install --quiet requests eccodes
+          python - <<'PY'
+          from collect import *
+          # Exploratory rolling test. Dec 19/25/31, 2001-25, 11 days lead.
+          # Use station daily data through day -12. Train only on prior winters.
+          # Compare same-date climate with 365/183/30/14 days and initial snow.
+          # Keep 1991-2020 for describing the 2025 case only.
+          for s in ['USW00024153','USW00004725','USW00014922']:
+              url='https://www.ncei.noaa.gov/pub/data/ghcn/daily/all/'+s+'.dly'
+              b=get(url).content
+              require(b.startswith(s.encode()),s)
+              lines=[x for x in b.splitlines() if x[17:21] in (b'TMAX',b'TMIN',b'SNOW',b'SNWD',b'PRCP') and 1950<=int(x[11:15])<=2025]
+              with gzip.open(OUT/(s+'.dly.gz'),'wb') as f:
+                  for line in lines:f.write(line+bytes([10]))
+              print(s,len(lines),url,hashlib.sha256(b).hexdigest())
+          # Diagnostic only. Sample the SAME GEFS cycle and all 31 paths.
+          run=DT(2025,12,14,12)
+          site=Q[47103]
+          def sample(key):
+              m,lead=key
+              url=object_url(run,m,lead,'a')
+              rows=[]
+              try:
+                  idx=get(url+'.idx').text
+                  for v,lvl in [('TMP','2 m above ground'),('SNOD','surface')]+([('HGT','surface')] if not lead and m=='c00' else []):
+                      try:
+                          changed=idx.replace(':'+v+':'+lvl+':',':WANTED:surface:')
+                          span,line=locate(changed,'WANTED',lead)
+                          r=get(url,span)
+                          stamp=parsedate_to_datetime(r.headers['Last-Modified']).astimezone(timezone.utc).replace(tzinfo=None)
+                          require(run<=stamp<=DT(2025,12,15,3,9),'late')
+                          with lock:
+                              g=ec.codes_new_from_message(r.content)
+                              try:
+                                  k=lambda n:ec.codes_get(g,n)
+                                  require((k('dataDate'),k('dataTime'),k('endStep'))==(20251214,1200,lead),'wrong time')
+                                  if ec.codes_is_defined(g,'perturbationNumber'):require(k('perturbationNumber')==int(m[1:]),'member')
+                                  require((k('parameterCategory'),k('parameterNumber'))=={'TMP':(0,0),'SNOD':(1,11),'HGT':(3,5)}[v],'var')
+                                  if v=='TMP':require(k('level')==2 and k('typeOfLevel')=='heightAboveGround','level')
+                                  z=ec.codes_grib_find_nearest(g,site['lat'],site['lon']%360)[0]
+                                  u=k('units')
+                                  require(u in {'TMP':['K'],'SNOD':['m'],'HGT':['gpm','m']}[v],'units')
+                                  rows.append([m,lead,v,z['value'],u,z['lat'],z['lon'],stamp.isoformat(),url,span,hashlib.sha256(r.content).hexdigest()])
+                              finally:ec.codes_release(g)
+                      except Exception as e:rows.append([m,lead,v,'ERROR',str(e)[:140]])
+              except Exception as e:rows.append([m,lead,'all','ERROR',str(e)[:140]])
+              return rows
+          with ThreadPoolExecutor(max_workers=10) as pool,gzip.open(OUT/'paths11.jsonl.gz','wt') as f:
+              counts=Counter()
+              for group in pool.map(sample,[(m,h) for h in range(0,265,6) for m in MEMBERS]):
+                  for row in group:
+                      counts[row[2],row[3]=='ERROR']+=1
+                      print(json.dumps(row),file=f)
+              print(counts)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-station-baseline
+          path: weather/out/
+          retention-days: 1
