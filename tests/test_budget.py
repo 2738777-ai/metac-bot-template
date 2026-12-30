@@ -1,7 +1,10 @@
 """錢閘驗收。A～I 對應 ChatGPT 第 17 份的案例，期望值改成應有的行為。"""
 import asyncio
+import json
 import os
 import unittest
+from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("OPENROUTER_API_KEY", "test")
@@ -11,11 +14,11 @@ from litellm import Choices, Message, ModelResponse, Usage
 
 import xiaowang_budget as xb
 import xiaowang_model as xm
-from forecasting_tools import GeneralLlm
+from forecasting_tools import BinaryQuestion, DiscreteQuestion, GeneralLlm, MultipleChoiceQuestion, NumericQuestion
 
 GPT = "openrouter/openai/gpt-5.1"
 CALL = xm.max_call_usd(GPT)
-FULL = CALL * 3 + xb.SIDE_USD
+FULL = CALL * 3 + xb.SIDE_USD  # 用三票的份量測錢閘本身
 
 
 class Provider:
@@ -73,7 +76,7 @@ class BudgetTests(unittest.TestCase):
             asyncio.run(coro_fn())
 
     async def open(self):
-        async with xm.question_budget():
+        async with xb.gate().question(FULL):
             pass
 
     def test_A_trial_shares_the_day_with_the_live_bot(self):
@@ -138,7 +141,7 @@ class BudgetTests(unittest.TestCase):
         running, peak, done = [0], [0], []
 
         async def one(tries):
-            async with xm.question_budget():
+            async with xb.gate().question(FULL):
                 running[0] += 1
                 peak[0] = max(peak[0], running[0])
                 sent = [await self.send(p, reply(39000, 24000)) for _ in range(tries)]
@@ -161,7 +164,7 @@ class BudgetTests(unittest.TestCase):
         self.assertAlmostEqual(g.room(), 4)
 
         async def boom():
-            async with xm.question_budget():
+            async with xb.gate().question(FULL):
                 raise ValueError
 
         with self.assertRaises(ValueError):
@@ -182,7 +185,7 @@ class BudgetTests(unittest.TestCase):
         self.gate(p)
 
         async def work():
-            async with xm.question_budget():
+            async with xb.gate().question(FULL):
                 return await asyncio.gather(*(self.send(p, reply()) for _ in range(3)))
 
         self.assertEqual(asyncio.run(work()), [1, 1, 1])
@@ -192,7 +195,7 @@ class BudgetTests(unittest.TestCase):
         self.gate(p)
 
         async def work():
-            async with xm.question_budget():
+            async with xb.gate().question(FULL):
                 return sum([await self.send(p, reply(1500, 24000)) for _ in range(20)])
 
         self.assertEqual(asyncio.run(work()), 7)
@@ -222,7 +225,7 @@ class BudgetTests(unittest.TestCase):
             self.gate(p, limit=lambda: limit)
             for question in range(6):
                 try:
-                    async with xm.question_budget():
+                    async with xb.gate().question(FULL):
                         for step in range(5):
                             kind = pattern // 3 ** step % 3
                             await self.send(p, (reply(1500, 24000), reply(), TimeoutError())[kind])
@@ -236,6 +239,10 @@ class BudgetTests(unittest.TestCase):
             for pattern in range(3 ** 5):
                 self.assertLessEqual(asyncio.run(day(limit, pattern)), limit + 1e-9)
 
+    async def factory(self):
+        async with xm.question_budget(None) as votes:
+            self.assertIsNone(votes)
+
     def test_factory_model_never_touches_the_gate(self):
         def explode():
             raise AssertionError("不該讀帳單")
@@ -243,7 +250,7 @@ class BudgetTests(unittest.TestCase):
         for value in ("", "打錯"):
             with patch.dict(os.environ, {"XIAOWANG_MODEL": value}):
                 xb.use(xb.Gate(read_bill=explode))
-                asyncio.run(self.open())
+                asyncio.run(self.factory())
                 self.assertEqual(asyncio.run(self.send(Provider(), reply(), llm=GeneralLlm(model="openrouter/openai/gpt-4o"))), 1)
 
     def test_daily_limit_setting(self):
@@ -317,7 +324,7 @@ class BudgetTests(unittest.TestCase):
         self.gate(p)
 
         async def work():
-            async with xm.question_budget():
+            async with xm.question_budget(None):
                 return sum([await self.send(p, reply(1500, 24000)) for _ in range(10)])
 
         asyncio.run(work())
@@ -334,8 +341,6 @@ class BudgetTests(unittest.TestCase):
         self.assertIn("還沒結清", asyncio.run(self.spent_settle(g)))
 
     def test_new_utc_day_stops_even_with_money_left(self):
-        from datetime import datetime, timezone
-
         g = self.gate(Provider(0.5))
         asyncio.run(self.open())
         with patch("xiaowang_budget.datetime") as clock:
@@ -348,6 +353,47 @@ class BudgetTests(unittest.TestCase):
     async def spent_settle(self, g):
         g.booked = 0.1
         return await g.settle(0)
+
+
+class VotePlanTests(unittest.TestCase):
+    ONE, TWO = CALL + xb.SIDE_USD, CALL * 2 + xb.SIDE_USD
+
+    def setUp(self):
+        env = patch.dict(os.environ, {"XIAOWANG_MODEL": "gpt-5.1-high", "XIAOWANG_DAILY_USD": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def votes(self, room, hour, kind=NumericQuestion):
+        usd, votes = xm.plan_votes(kind.model_construct(), room, datetime(2027, 1, 4, hour, tzinfo=timezone.utc))
+        self.assertAlmostEqual(usd, self.TWO if votes == 2 else self.ONE)
+        return votes
+
+    def test_only_number_questions_get_a_second_vote(self):
+        self.assertEqual([self.votes(4, 0, k) for k in (NumericQuestion, DiscreteQuestion, BinaryQuestion, MultipleChoiceQuestion)], [2, 2, 1, 1])
+
+    def test_second_vote_needs_money_for_the_rest_of_the_day(self):
+        self.assertEqual([self.votes(room, 6) for room in (3.0, 2.0)], [2, 1])
+        self.assertEqual([self.votes(2.0, hour) for hour in (6, 18)], [1, 2])  # 同樣的錢，越晚越能用
+        self.assertEqual(self.votes(self.TWO - 0.01, 23), 1)
+
+    def test_low_daily_limit_protects_first_votes(self):
+        self.assertEqual(self.votes(2.0, 0), 1)
+
+    def test_replay_of_last_round(self):
+        """上一輪 57 題的真實時間與題型，用試跑得到的價格：全部答完，且每天不超過 4 美元。"""
+        rows = json.loads((Path(__file__).parent / "last_round.json").read_text())
+        done = seconds = 0
+        for day in sorted({t[:10] for t, _ in rows}):
+            spent = 0.0
+            for moment, kind in ((t, k) for t, k in rows if t.startswith(day)):
+                question = (NumericQuestion if kind in ("numeric", "discrete") else BinaryQuestion).model_construct()
+                usd, votes = xm.plan_votes(question, 4 - spent, datetime.fromisoformat(moment))
+                if usd <= 4 - spent:
+                    spent += 0.04 + 0.054 * votes
+                    done, seconds = done + 1, seconds + votes - 1
+            self.assertLessEqual(spent, 4)
+        self.assertEqual(done, 57)
+        self.assertGreaterEqual(seconds, 20)
 
 
 if __name__ == "__main__":

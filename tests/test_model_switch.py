@@ -53,7 +53,7 @@ class ModelSwitchTests(unittest.TestCase):
             self.assertEqual(llm.litellm_kwargs["extra_body"]["provider"]["order"], ["z-ai/fp8"])
 
     def test_votes_stay_at_five_unless_a_known_model_is_switched_on(self):
-        for value, expected in (("", 5), ("打錯", 5), ("gpt-5.1-high", 3), ("glm-5.3-flash", 3)):
+        for value, expected in (("", 5), ("打錯", 5), ("gpt-5.1-high", 1), ("glm-5.3-flash", 1)):
             with patch.dict(os.environ, {"XIAOWANG_MODEL": value}):
                 self.assertEqual(xiaowang_model.votes(), expected)
 

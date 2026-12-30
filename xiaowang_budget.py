@@ -138,19 +138,22 @@ class Gate:
             self.reserved += held - actual
 
     @contextlib.asynccontextmanager
-    async def question(self, usd: float):
-        """一題一題排隊；整題的錢留得下才開始，做完把沒用到的還回去。"""
+    async def question(self, usd: float, plan=None):
+        """一題一題排隊；整題的錢留得下才開始，做完把沒用到的還回去。
+        plan（可不給）：重讀帳單後，照「還能用多少」決定這題要留多少錢；回傳（要留的錢、交給呼叫端的值）。"""
         lock = self._locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
         async with lock:
             await asyncio.to_thread(self.refresh)
-            room = self.room()
+            room, choice = self.room(), None
+            if plan:
+                usd, choice = plan(room)
             if usd > room + 1e-9:
                 raise BudgetStop(f"剩 {max(room, 0):.2f} 美元可用，一題最多要 {usd:.2f}，這題先不做")
             wallet = Wallet(usd)
             self.reserved += usd
             token = _wallet.set(wallet)
             try:
-                yield
+                yield choice
             finally:
                 _wallet.reset(token)
                 self.reserved -= wallet.left
