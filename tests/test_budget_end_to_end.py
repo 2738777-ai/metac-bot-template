@@ -15,7 +15,7 @@ import xiaowang_budget as xb
 
 
 class EndToEnd(unittest.TestCase):
-    def run_bot(self, today, model="gpt-5.1-high"):
+    def run_bot(self, today, model="gpt-5.1-high", planned=None):
         self.addCleanup(xb.use, xb.gate())
         sent, held = [], []
 
@@ -34,7 +34,8 @@ class EndToEnd(unittest.TestCase):
             import xiaowang_model
             from main import FallTemplateBot2026
 
-            with patch("forecasting_tools.ai_models.general_llm.acompletion", fake):
+            plan = patch.object(xiaowang_model, "plan_votes", planned or xiaowang_model.plan_votes)
+            with plan, patch("forecasting_tools.ai_models.general_llm.acompletion", fake):
                 bot = FallTemplateBot2026(
                     predictions_per_research_report=xiaowang_model.votes(),
                     publish_reports_to_metaculus=False,
@@ -47,15 +48,22 @@ class EndToEnd(unittest.TestCase):
     def test_every_call_of_a_whole_question_is_booked(self):
         report, sent, held, gate = self.run_bot(0.0)
         self.assertFalse(isinstance(report, BaseException), report)
-        self.assertEqual(sent.count("openrouter/openai/gpt-5.1"), 3)
+        self.assertEqual(sent.count("openrouter/openai/gpt-5.1"), 1)
         self.assertIn("openrouter/google/gemini-3.5-flash-lite", sent)
         self.assertIn("openrouter/openai/gpt-4o-mini", sent)
         self.assertTrue(all(h > 0 for h in held))
         self.assertAlmostEqual(gate.booked, 0.01 * len(sent))
         self.assertAlmostEqual(gate.reserved, 0)
 
+    def test_planned_votes_are_really_asked(self):
+        for count in (2, 1):
+            report, sent, _, gate = self.run_bot(0.0, planned=lambda question, room: (1.0, count))
+            self.assertFalse(isinstance(report, BaseException), report)
+            self.assertEqual(sent.count("openrouter/openai/gpt-5.1"), count)
+            self.assertAlmostEqual(gate.reserved, 0)
+
     def test_without_money_not_even_research_is_sent(self):
-        report, sent, _, _ = self.run_bot(3.5)
+        report, sent, _, _ = self.run_bot(3.6)
         self.assertIsInstance(report, BaseException)
         self.assertIn("這題先不做", str(report))
         self.assertEqual(sent, [])

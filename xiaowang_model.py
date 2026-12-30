@@ -6,15 +6,22 @@ glm-5.3 已拿掉：2026-12-29 試跑一題扣 0.38 美元，而且五票有一�
 import contextlib
 import logging
 import os
+from datetime import datetime, timezone
 
-from forecasting_tools import GeneralLlm
+from forecasting_tools import GeneralLlm, NumericQuestion
 
 import xiaowang_budget
 
 logger = logging.getLogger(__name__)
 
 FACTORY_VOTES = 5  # 原廠每題問 5 次
-SWITCHED_VOTES = 3  # 換模型時每題問 3 次：花費約少四成；官方舊題離線試算每題約少 0.5 分
+# 換模型時：每題先保一票；數值題在「今天剩下的題都還保得住一票」時問兩票。
+# 依據：官方 2025 年第一季舊題，十個模型的數值題第二票平均每題 +4.7 分（3.9～5.6），是非與選擇題只有 +2.2。
+SWITCHED_VOTES = 1
+NUMBER_VOTES = 2
+DAY_QUESTIONS = 30  # 最忙的一天大約幾題（上一輪小比賽 27 題，另加主賽 3 題）
+QUESTION_USD = 0.095  # 一題問一票大約花多少：研究約 0.04 加一票約 0.055（2026-12-30 試跑三票，內帳 0.2015、帳單 0.1807）
+VOTE_USD = 0.055  # 多一票大約花多少
 
 
 class CompleteAnswerLlm(GeneralLlm):
@@ -82,19 +89,35 @@ def pick(factory: GeneralLlm) -> GeneralLlm:
 
 
 def votes() -> int:
-    """每題問幾次。沒換模型（或名字打錯）＝原廠 5 次。"""
+    """每題至少問幾次。沒換模型（或名字打錯）＝原廠 5 次。"""
     return SWITCHED_VOTES if chosen() in PRESETS else FACTORY_VOTES
 
 
+def plan_votes(question, room: float, now: datetime | None = None) -> tuple[float, int]:
+    """這題要留多少錢、問幾票。先保住今天後面每題一票，有餘才讓數值題問第二票。
+    後面還有幾題，看時鐘估：上一輪的題目大致平均分散在一整天（世界時）。
+    不用「花了多少錢」倒推題數，因為花得越快，倒推會以為快做完了，方向相反。"""
+    call = max_call_usd(PRESETS[chosen()]["model"])
+    first = call * SWITCHED_VOTES + xiaowang_budget.SIDE_USD
+    both = call * NUMBER_VOTES + xiaowang_budget.SIDE_USD
+    if not isinstance(question, NumericQuestion):  # 整數題也是數值題的一種
+        return first, SWITCHED_VOTES
+    now = now or datetime.now(timezone.utc)
+    later = DAY_QUESTIONS * (1 - (now.hour + now.minute / 60) / 24)  # 今天大約還會來幾題，至少當作一題
+    keep = first + max(0.0, later - 1) * QUESTION_USD
+    if room >= both and room - QUESTION_USD - VOTE_USD >= keep:
+        return both, NUMBER_VOTES
+    return first, SWITCHED_VOTES
+
+
 @contextlib.asynccontextmanager
-async def question_budget():
-    """換模型時：一題一題做，整題的錢留得下才開始。沒換模型就什麼都不做。"""
+async def question_budget(question):
+    """換模型時：一題一題做，錢留得下才開始，並回傳這題問幾票。沒換模型就什麼都不做，回傳 None。"""
     if chosen() not in PRESETS:
-        yield
+        yield None
         return
-    usd = max_call_usd(PRESETS[chosen()]["model"]) * votes() + xiaowang_budget.SIDE_USD
-    async with xiaowang_budget.gate().question(usd):
-        yield
+    async with xiaowang_budget.gate().question(0.0, lambda room: plan_votes(question, room)) as count:
+        yield count
 
 
 def _prompt_bytes(llm: GeneralLlm, prompt) -> int:
