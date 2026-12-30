@@ -4,12 +4,14 @@ max_tokens 和 GLM 的等待秒數不是官方設定，是我們加的保險：�
 glm-5.3 已拿掉：2026-12-29 試跑一題扣 0.38 美元，而且五票有一票被字數上限切斷。
 """
 import contextlib
+import contextvars
 import logging
 import os
 from datetime import datetime, timezone
 
 from forecasting_tools import GeneralLlm, NumericQuestion
 
+import xiaowang_agent
 import xiaowang_budget
 
 logger = logging.getLogger(__name__)
@@ -48,12 +50,24 @@ PRESETS = {
         max_tokens=24000,
         extra_body={"provider": {"order": ["z-ai/fp8"], "allow_fallbacks": False, "require_parameters": True}},
     ),
+    "researcher": dict(  # 小王研究員：同一顆腦袋先自己查，再作答
+        model="openrouter/google/gemini-3.8-flash",
+        timeout=300,
+        allowed_tries=2,
+        max_tokens=24000,
+        extra_body={"reasoning": {"effort": "high"}},
+    ),
 }
+RESEARCHER = "researcher"
+RESEARCH_USD = 0.30  # 一題的研究最多花多少；不分攤給後面的題：做得完整的幾題，比每題都只問一次值錢
+RESEARCH_MIN_USD = 0.15  # 連這個都留不下，就用原本的查法
+STEP = dict(timeout=90, allowed_tries=1, max_tokens=8000, extra_body={"reasoning": {"effort": "medium"}})
 
 
 PRICES = {  # 每百萬字元單位的美元：輸入、輸出（OpenRouter 標價，2026-12，寧可高估）
     "openrouter/openai/gpt-5.1": (1.375, 11.0),  # 取供應商裡較貴的一般價
     "openrouter/z-ai/glm-5.3-flash": (0.06, 0.25),
+    "openrouter/google/gemini-3.8-flash": (0.75, 3.75),
 }
 
 
@@ -110,11 +124,51 @@ def plan_votes(question, room: float, now: datetime | None = None) -> tuple[floa
     return first, SWITCHED_VOTES
 
 
+_research_usd: contextvars.ContextVar = contextvars.ContextVar("xiaowang_research_usd", default=0.0)
+
+
+def plan_research(question, room: float) -> tuple[float, tuple[int, float]]:
+    """研究員：先留作答的錢，再留研究的錢。不夠就先少問一票，再不夠就不派研究員。"""
+    call = max_call_usd(PRESETS[RESEARCHER]["model"])
+    for count in ((NUMBER_VOTES, SWITCHED_VOTES) if isinstance(question, NumericQuestion) else (SWITCHED_VOTES,)):
+        base = call * count + xiaowang_budget.SIDE_USD
+        if room >= base + RESEARCH_MIN_USD:
+            research = min(RESEARCH_USD, room - base)
+            return base + research, (count, research)
+    return call + xiaowang_budget.SIDE_USD, (SWITCHED_VOTES, 0.0)
+
+
+async def research(question, researcher: GeneralLlm, votes: int) -> str | None:
+    """派研究員去查。沒選研究員、錢不夠、或他自己壞掉時回傳 None，由原本的查法接手。"""
+    if chosen() != RESEARCHER or not _research_usd.get():
+        return None
+    brain = GeneralLlm(model=PRESETS[RESEARCHER]["model"], **STEP)
+
+    async def search(query: str) -> str:
+        return await researcher.invoke(
+            f"Today is {datetime.now(timezone.utc):%Y-%m-%d}. Search the web and report only what the sources say: exact numbers, their dates, and the full link of each source. "
+            f"Say so if sources disagree or nothing recent is found. Do not guess and do not forecast.\n\nSearch: {query}"
+        )
+
+    search.most = SEARCH_USD + (2000 * SIDE_PRICES[researcher.model][0] + SIDE_MAX_TOKENS * SIDE_PRICES[researcher.model][1]) / 1e6
+    keep = max_call_usd(brain.model) * votes + xiaowang_agent.PARSER_USD
+    try:
+        return await xiaowang_agent.investigate(question, brain, search, _research_usd.get(), keep, _held_for)
+    except Exception as error:  # noqa: BLE001  研究員壞掉不能讓這題交不出去
+        logger.warning(f"研究員壞掉，改用原本的查法：{type(error).__name__}: {str(error)[:200]}")
+        return None
+
+
 @contextlib.asynccontextmanager
 async def question_budget(question):
     """換模型時：一題一題做，錢留得下才開始，並回傳這題問幾票。沒換模型就什麼都不做，回傳 None。"""
     if chosen() not in PRESETS:
         yield None
+        return
+    if chosen() == RESEARCHER:
+        async with xiaowang_budget.gate().question(0.0, lambda room: plan_research(question, room)) as (count, usd):
+            _research_usd.set(usd)
+            yield count
         return
     async with xiaowang_budget.gate().question(0.0, lambda room: plan_votes(question, room)) as count:
         yield count

@@ -371,7 +371,10 @@ class FallTemplateBot2026(ForecastBot):
 
             prompt = self._get_research_prompt(question, researcher)
 
-            if isinstance(researcher, GeneralLlm):
+            found = await xiaowang_model.research(question, researcher, self.predictions_per_research_report)
+            if found:
+                research = found
+            elif isinstance(researcher, GeneralLlm):
                 try:
                     research = await _invoke_research_with_retry(researcher, prompt)
                 except Exception as primary_error:  # noqa: BLE001

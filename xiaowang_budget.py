@@ -69,6 +69,11 @@ class Wallet:
 _wallet: contextvars.ContextVar = contextvars.ContextVar("xiaowang_wallet", default=None)
 
 
+def wallet() -> Wallet | None:
+    """正在做的這一題的錢包；不在題目裡就是 None。"""
+    return _wallet.get()
+
+
 class Gate:
     def __init__(self, limit=daily_limit, read_bill=key_bill, run_limit: float = math.inf):
         self._limit, self._read, self._run_limit = limit, read_bill, run_limit

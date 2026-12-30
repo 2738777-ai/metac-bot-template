@@ -28,6 +28,7 @@ on:
         options:
           - glm-5.3-flash
           - gpt-5.1-high
+          - researcher
 
 # Add concurrency group to prevent parallel runs
 concurrency:
