@@ -356,7 +356,10 @@ class FallTemplateBot2026(ForecastBot):
         return config
 
     async def _run_individual_question(self, question):
-        async with xiaowang_model.question_budget():
+        async with xiaowang_model.question_budget(question) as votes:
+            if votes:  # 換模型時一次只做一題，所以可以逐題改票數
+                self.predictions_per_research_report = votes
+                logger.info(f"這題問 {votes} 票：{question.page_url}")
             return await super()._run_individual_question(question)
 
     ##################################### RESEARCH #####################################
@@ -368,7 +371,10 @@ class FallTemplateBot2026(ForecastBot):
 
             prompt = self._get_research_prompt(question, researcher)
 
-            if isinstance(researcher, GeneralLlm):
+            found = await xiaowang_model.research(question, researcher, self.predictions_per_research_report)
+            if found:
+                research = found
+            elif isinstance(researcher, GeneralLlm):
                 try:
                     research = await _invoke_research_with_retry(researcher, prompt)
                 except Exception as primary_error:  # noqa: BLE001

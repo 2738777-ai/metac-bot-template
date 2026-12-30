@@ -69,6 +69,11 @@ class Wallet:
 _wallet: contextvars.ContextVar = contextvars.ContextVar("xiaowang_wallet", default=None)
 
 
+def wallet() -> Wallet | None:
+    """正在做的這一題的錢包；不在題目裡就是 None。"""
+    return _wallet.get()
+
+
 class Gate:
     def __init__(self, limit=daily_limit, read_bill=key_bill, run_limit: float = math.inf):
         self._limit, self._read, self._run_limit = limit, read_bill, run_limit
@@ -133,24 +138,28 @@ class Gate:
         self.booked += actual - held
         self.receipts += actual
         wallet = _wallet.get()
-        if wallet and actual < held:
-            wallet.left += held - actual
-            self.reserved += held - actual
+        if wallet:  # 多退少補都先算在這題自己的錢包，不要動到別題的錢
+            change = max(held - actual, -wallet.left)
+            wallet.left += change
+            self.reserved += change
 
     @contextlib.asynccontextmanager
-    async def question(self, usd: float):
-        """一題一題排隊；整題的錢留得下才開始，做完把沒用到的還回去。"""
+    async def question(self, usd: float, plan=None):
+        """一題一題排隊；整題的錢留得下才開始，做完把沒用到的還回去。
+        plan（可不給）：重讀帳單後，照「還能用多少」決定這題要留多少錢；回傳（要留的錢、交給呼叫端的值）。"""
         lock = self._locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
         async with lock:
             await asyncio.to_thread(self.refresh)
-            room = self.room()
+            room, choice = self.room(), None
+            if plan:
+                usd, choice = plan(room)
             if usd > room + 1e-9:
                 raise BudgetStop(f"剩 {max(room, 0):.2f} 美元可用，一題最多要 {usd:.2f}，這題先不做")
             wallet = Wallet(usd)
             self.reserved += usd
             token = _wallet.set(wallet)
             try:
-                yield
+                yield choice
             finally:
                 _wallet.reset(token)
                 self.reserved -= wallet.left
