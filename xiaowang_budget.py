@@ -133,9 +133,10 @@ class Gate:
         self.booked += actual - held
         self.receipts += actual
         wallet = _wallet.get()
-        if wallet and actual < held:
-            wallet.left += held - actual
-            self.reserved += held - actual
+        if wallet:  # 多退少補都先算在這題自己的錢包，不要動到別題的錢
+            change = max(held - actual, -wallet.left)
+            wallet.left += change
+            self.reserved += change
 
     @contextlib.asynccontextmanager
     async def question(self, usd: float, plan=None):

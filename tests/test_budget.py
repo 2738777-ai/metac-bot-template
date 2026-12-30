@@ -180,6 +180,24 @@ class BudgetTests(unittest.TestCase):
         asyncio.run(crowd())
         asyncio.run(crowd())
 
+    def test_a_dearer_receipt_is_paid_from_the_question_wallet(self):
+        """收費比先扣的高時，差額由這題的錢包出；錢包還有錢就不能喊停，總額仍不破上限。"""
+        g = self.gate(Provider(3.0))
+
+        async def work():
+            async with g.question(1.0):
+                g.hold(0.1)
+                g.refund(0.1, 0.3)
+                g.hold(0.6)
+                with self.assertRaises(xb.BudgetStop):
+                    g.hold(0.2)
+                g.refund(0.6, 0.9)  # 連錢包都不夠付，差額才算到公用
+
+        asyncio.run(work())
+        self.assertAlmostEqual(g.booked, 1.2)
+        self.assertAlmostEqual(g.reserved, 0)
+        self.assertLess(g.room(), 0)
+
     def test_parallel_votes_draw_from_the_question_wallet(self):
         p = Provider(4 - FULL)
         self.gate(p)
