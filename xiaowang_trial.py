@@ -4,7 +4,9 @@
 """
 import argparse
 import asyncio
+import logging
 import os
+import sys
 
 import requests
 from forecasting_tools import MetaculusClient
@@ -79,6 +81,9 @@ def main() -> None:
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=False,
     )
+    for name in ("xiaowang_agent", "xiaowang_model"):  # 試跑要看得到研究員每一步想做什麼
+        logging.getLogger(name).setLevel(logging.INFO)
+        logging.getLogger(name).addHandler(logging.StreamHandler(sys.stdout))
     print(f"作答模型：{bot.get_llm('default', 'llm').model}")
     asyncio.run(trial(bot, questions, args.max_usd))
 

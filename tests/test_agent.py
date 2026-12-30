@@ -173,6 +173,18 @@ class WholeQuestionTests(Base):
         self.assertLessEqual(self.gate.booked, 4.0)
         self.assertTrue(any(isinstance(r, BaseException) for r in reports))
 
+    def test_no_new_question_when_the_job_is_about_to_be_cut(self):
+        with patch.object(xm, "_began", xm.time.monotonic() - xm.LAST_START_SECONDS - 1):
+            self.assertIsInstance(self.play([json.dumps(TRUE_NO)]), BaseException)
+        self.assertEqual((self.sent, self.gate.booked), ([], 0.0))
+
+    def test_every_step_and_return_is_written_down(self):
+        with self.assertLogs("xiaowang_agent", "INFO") as log:
+            self.play([ask(action="search", query="ANT low"), json.dumps(FALSE_YES), ask(action="open", url=QUOTES), json.dumps(TRUE_NO)])
+        text = "\n".join(log.output)
+        for words in ("第 1 步", "核對不過，退回", "第 4 步", "核對通過", "研究員交出的報告"):
+            self.assertIn(words, text)
+
     def test_off_means_untouched(self):
         with patch.dict(os.environ, {"XIAOWANG_MODEL": ""}):
             self.assertIsNone(asyncio.run(xm.research(binary(), None, 5)))

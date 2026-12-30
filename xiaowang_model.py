@@ -7,6 +7,7 @@ import contextlib
 import contextvars
 import logging
 import os
+import time
 from datetime import datetime, timezone
 
 from forecasting_tools import GeneralLlm, NumericQuestion
@@ -55,12 +56,14 @@ PRESETS = {
         timeout=300,
         allowed_tries=2,
         max_tokens=24000,
-        extra_body={"reasoning": {"effort": "high"}},
+        extra_body={"reasoning": {"effort": "medium"}},  # 用高強度時，一票想到快碰字數上限（2026-12-30 試跑一票 0.09 美元、一次答案不完整）
     ),
 }
 RESEARCHER = "researcher"
 RESEARCH_USD = 0.30  # 一題的研究最多花多少；不分攤給後面的題：做得完整的幾題，比每題都只問一次值錢
 RESEARCH_MIN_USD = 0.15  # 連這個都留不下，就用原本的查法
+LAST_START_SECONDS = 20 * 60  # 開跑超過這麼久就不開新題：一題約 4 分鐘，整個工作 30 分鐘會被切斷
+_began = time.monotonic()
 STEP = dict(timeout=90, allowed_tries=1, max_tokens=8000, extra_body={"reasoning": {"effort": "medium"}})
 
 
@@ -129,6 +132,8 @@ _research_usd: contextvars.ContextVar = contextvars.ContextVar("xiaowang_researc
 
 def plan_research(question, room: float) -> tuple[float, tuple[int, float]]:
     """研究員：先留作答的錢，再留研究的錢。不夠就先少問一票，再不夠就不派研究員。"""
+    if time.monotonic() - _began > LAST_START_SECONDS:
+        raise xiaowang_budget.BudgetStop("這次執行的時間不夠了，這題先不做，下個整點再來")
     call = max_call_usd(PRESETS[RESEARCHER]["model"])
     for count in ((NUMBER_VOTES, SWITCHED_VOTES) if isinstance(question, NumericQuestion) else (SWITCHED_VOTES,)):
         base = call * count + xiaowang_budget.SIDE_USD
