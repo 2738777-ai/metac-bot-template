@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 2738777-ai/agentic-trust-hub
-          ref: 0391facde04f6534fc0cc7e293a640328bb3f26a
+          ref: f45567cbebf53108685b870314cc766d70d43c1f
           path: hub
       - uses: actions/setup-node@v4
         with:
