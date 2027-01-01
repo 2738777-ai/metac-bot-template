@@ -1,0 +1,77 @@
+# 萬用插座 有／沒插座 對照實驗（agentic-trust-hub 分支 claude/openrouter-ab-design-0101 的程式）。
+# 只在這個分支推送時跑；不碰小王的程式、排程和設定。借用這個倉庫已有的 OPENROUTER_API_KEY，金鑰不複製到別的倉庫。
+# mode.txt = preflight：免費核對，不呼叫模型。mode.txt = run：兩個模型各有插座、沒插座各五次，程式內停損 0.45 美元（吉士定的硬上限 0.50）。
+# 正式結果加密後放回本分支（只有 Claude 的私鑰能解），公開日誌只印每次狀態、工具次數和花費。
+name: 萬用插座對照實驗 0101
+
+on:
+  push:
+    branches: [claude/socket-ab-0101]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: socket-ab-0101
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: 拿這個分支（放結果用）
+        uses: actions/checkout@v4
+        with:
+          path: here
+      - name: 拿萬用插座的實驗程式（固定版本）
+        uses: actions/checkout@v4
+        with:
+          repository: 2738777-ai/agentic-trust-hub
+          ref: 0391facde04f6534fc0cc7e293a640328bb3f26a
+          path: hub
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 讀模式
+        run: echo "MODE=$(tr -d '[:space:]' < here/ab_socket_0101/mode.txt)" >> "$GITHUB_ENV"
+      - name: 免費核對（不呼叫模型）
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          mkdir -p here/ab_socket_0101/preflight
+          node hub/experiments/openrouter-ab/preflight.mjs "here/ab_socket_0101/preflight/preflight_$(date -u +%Y%m%dT%H%M%SZ).json" > /dev/null
+          echo "核對完成"
+      - name: 正式跑（只有 mode=run）
+        if: env.MODE == 'run'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          node -e '
+            const fs=require("fs"); const p=fs.readdirSync("here/ab_socket_0101/preflight").sort().pop();
+            const d=JSON.parse(fs.readFileSync("here/ab_socket_0101/preflight/"+p)); const prices={};
+            for (const [m,v] of Object.entries(d.models)) { const ok=(v.endpoints||[]).filter(e=>e.has_needed_params);
+              if (!ok.length) throw new Error(m+" 沒有可用的端點，停");
+              prices[m]={in:Math.max(...ok.map(e=>e.price_in_per_m)),out:Math.max(...ok.map(e=>e.price_out_per_m))}; }
+            fs.writeFileSync(process.env.RUNNER_TEMP+"/prices.json", JSON.stringify(prices)); console.log("價格", JSON.stringify(prices));'
+          node hub/experiments/openrouter-ab/run.mjs --live --budget-usd=0.45 --prices="$RUNNER_TEMP/prices.json" --out="$RUNNER_TEMP/out"
+      - name: 加密正式結果
+        if: always() && env.MODE == 'run'
+        run: |
+          set -e
+          test -d "$RUNNER_TEMP/out" || exit 0
+          T=$(date -u +%Y%m%dT%H%M%SZ); D=here/ab_socket_0101/results_$T; mkdir -p "$D"
+          tar czf "$RUNNER_TEMP/r.tgz" -C "$RUNNER_TEMP/out" .
+          openssl rand -hex 32 > "$RUNNER_TEMP/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/r.tgz" -out "$D/results.tgz.enc" -pass file:"$RUNNER_TEMP/k"
+          openssl pkeyutl -encrypt -pubin -inkey here/ab_socket_0101/results_public.pem -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out "$D/key.enc"
+          rm -f "$RUNNER_TEMP/k"
+          sha256sum "$RUNNER_TEMP/r.tgz" | cut -d' ' -f1 > "$D/plain_tgz.sha256"
+      - name: 放回本分支
+        if: always()
+        run: |
+          cd here
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ab_socket_0101
+          git diff --cached --quiet || git commit -m "對照實驗紀錄（$MODE）"
+          git push origin HEAD:claude/socket-ab-0101
