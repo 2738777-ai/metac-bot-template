@@ -1,0 +1,354 @@
+{
+ "checked_at": "2027-01-01T11:39:48.136Z",
+ "models": {
+  "anthropic/claude-haiku-5.5": {
+   "http": 200,
+   "endpoint_count": 5,
+   "endpoint_field_names": [
+    "name",
+    "model_id",
+    "model_name",
+    "context_length",
+    "pricing",
+    "provider_name",
+    "tag",
+    "service_tier",
+    "quantization",
+    "max_completion_tokens",
+    "max_prompt_tokens",
+    "supported_parameters",
+    "supports_tool_choice",
+    "status",
+    "uptime_last_30m",
+    "uptime_last_5m",
+    "uptime_last_1d",
+    "supports_implicit_caching",
+    "native_tools",
+    "supports_voice_cloning",
+    "supports_multiple_audio_references",
+    "supports_image_reference",
+    "supports_diarization",
+    "latency_last_30m",
+    "throughput_last_30m"
+   ],
+   "endpoints": [
+    {
+     "provider": "Google",
+     "tag": "google-vertex/global",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "Claude Platform on AWS",
+     "tag": "claude-on-aws",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "Azure",
+     "tag": "azure/global",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "Anthropic",
+     "tag": "anthropic",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "Amazon Bedrock",
+     "tag": "amazon-bedrock",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    }
+   ]
+  },
+  "openai/gpt-6-luna": {
+   "http": 200,
+   "endpoint_count": 6,
+   "endpoint_field_names": [
+    "name",
+    "model_id",
+    "model_name",
+    "context_length",
+    "pricing",
+    "provider_name",
+    "tag",
+    "service_tier",
+    "quantization",
+    "max_completion_tokens",
+    "max_prompt_tokens",
+    "supported_parameters",
+    "supports_tool_choice",
+    "status",
+    "uptime_last_30m",
+    "uptime_last_5m",
+    "uptime_last_1d",
+    "supports_implicit_caching",
+    "native_tools",
+    "supports_voice_cloning",
+    "supports_multiple_audio_references",
+    "supports_image_reference",
+    "supports_diarization",
+    "latency_last_30m",
+    "throughput_last_30m"
+   ],
+   "endpoints": [
+    {
+     "provider": "OpenAI",
+     "tag": "openai/flex",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.049999999999999996,
+     "price_out_per_m": 0.25,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "Google",
+     "tag": "google-vertex/global",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "Amazon Bedrock",
+     "tag": "amazon-bedrock/global",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "OpenAI",
+     "tag": "openai",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "Azure",
+     "tag": "azure",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.09999999999999999,
+     "price_out_per_m": 0.5,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature",
+      "max_tokens"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    },
+    {
+     "provider": "OpenAI",
+     "tag": "openai/fast",
+     "status": 0,
+     "quantization": "unknown",
+     "price_in_per_m": 0.19999999999999998,
+     "price_out_per_m": 1,
+     "has_needed_params": false,
+     "missing_params": [
+      "temperature"
+     ],
+     "data_policy": null,
+     "zdr": null,
+     "uptime_30m": 100
+    }
+   ]
+  }
+ },
+ "key": {
+  "http": 200,
+  "field_names": [
+   "label",
+   "is_management_key",
+   "is_provisioning_key",
+   "limit",
+   "limit_reset",
+   "limit_remaining",
+   "include_byok_in_limit",
+   "budgets",
+   "effective_budget",
+   "usage",
+   "usage_daily",
+   "usage_weekly",
+   "usage_monthly",
+   "byok_usage",
+   "byok_usage_daily",
+   "byok_usage_weekly",
+   "byok_usage_monthly",
+   "is_free_tier",
+   "expires_at",
+   "creator_user_id",
+   "organization_id",
+   "workspace_id",
+   "allowed_data_regions",
+   "data_policy",
+   "free_model_daily_requests",
+   "rate_limit"
+  ],
+  "usage_usd": 16.441018736,
+  "limit_usd": 5,
+  "limit_remaining": 5,
+  "is_free_tier": false
+ },
+ "socket": {
+  "server": {
+   "name": "universal-socket-order-planner",
+   "title": "Universal Socket · Read only",
+   "version": "2.0.0+245106a37ad5"
+  },
+  "tool_count": 8,
+  "tool_names": [
+   "get_hub_overview",
+   "check_demo_site",
+   "compare_law_change",
+   "check_agent_site",
+   "check_order",
+   "check_partner_text",
+   "find_feasible_order",
+   "get_track_record"
+  ],
+  "live_tools_sha256": "9d4b5529ea4f858413f1f96f9672ede39e8e62d25aaaa05b188e73f4df759ecd",
+  "same_as_repo_copy": true
+ },
+ "pages": [
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/lake/",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/lake/agent-manifest.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/lake/shop.network.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/lake/agent-facts.signed.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/pine/",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/pine/agent-manifest.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/pine/shop.network.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/pine/agent-facts.signed.json",
+   "http": 404,
+   "same_as_repo_copy": "both_missing?"
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/rose/",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/rose/agent-manifest.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/rose/shop.network.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  },
+  {
+   "url": "https://2738777-ai.github.io/agentic-trust-hub/examples/shops/rose/agent-facts.signed.json",
+   "http": 200,
+   "same_as_repo_copy": true
+  }
+ ]
+}
